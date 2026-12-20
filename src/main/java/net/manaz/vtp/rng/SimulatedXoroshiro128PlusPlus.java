@@ -27,6 +27,9 @@ public class SimulatedXoroshiro128PlusPlus {
         return result;
     }
 
+    /** Continue from a state that vanilla code advanced. */
+    void restore(long lo, long hi) { seedLo = lo; seedHi = hi; }
+
     public long getSeedLo() {
         return seedLo;
     }

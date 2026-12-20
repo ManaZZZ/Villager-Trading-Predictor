@@ -1,6 +1,6 @@
 # In-game regression guide
 
-Use the same universal JAR on Minecraft 26.1, 26.1.1, 26.1.2, 26.2 and 26.3, with Fabric Loader 0.19.5 or newer, Fabric API for the running Minecraft version, and Java 25. Replace the previous VTP JAR with the universal JAR from the root `build/libs`. The version-specific module JARs are internal build outputs.
+Use the same universal JAR on Minecraft 26.1, 26.1.1, 26.1.2, 26.2, 26.3, 26.4 and 26.4.1, with Fabric Loader 0.19.5 or newer (0.20.0 or newer on 26.4.x), Fabric API for the running Minecraft version, and Java 25. Replace the previous VTP JAR with the universal JAR from the root `build/libs`. The version-specific module JARs are internal build outputs.
 
 The HUD and settings use Minecraft's GUI Scale. The settings window adapts down to 320×240 GUI pixels; lists scroll when space is limited.
 
@@ -14,7 +14,7 @@ Run:
 /vtp status
 ```
 
-Look at a librarian and allow about half a second for a snapshot. Open `/vtp` → Settings to check **Live server snapshot** under Tracking. The HUD keeps a permanent **Current** row: it shows the pending forecast before offers exist, then the observed offers after generation. **+1**, **+2**, and **+3** always mean that many further rerolls. Opening the trading screen is not necessarily the moment Minecraft generates trades.
+Look at a librarian and allow about half a second for a snapshot. Open `/vtp` → Settings to check **Live server snapshot** in the World panel. The HUD keeps a permanent **Current** row: it shows the pending forecast before offers exist, then the observed offers after generation. **+1**, **+2**, and **+3** always mean that many further rerolls. Opening the trading screen is not necessarily the moment Minecraft generates trades.
 
 ## 1. One villager: rerolls and reopening
 
@@ -60,15 +60,15 @@ Expected: A's observed earlier trades stay unchanged. Future tiers appear under 
 
 Expected: observed offers and targets survive reloading their own world. The second world does not inherit the first world's offsets, villagers, or per-world targets. Singleplayer obtains a fresh live snapshot. Old VTP seed-only files are retained, but their unreliable historical predictions are not imported.
 
-On multiplayer, setting a different seed must clear old alignment before loading that seed's saved state. Re-entering the correct seed should recover its saved targets. Saved multiplayer positions start unverified after reconnecting.
+On multiplayer, setting a different seed must clear old alignment before loading that seed's saved state. Current targets are kept and joined by those saved for the new seed. Saved multiplayer positions start unverified after reconnecting.
 
 ## 6. Multiplayer calibration and drift detection
 
-1. Join a vanilla server matching your client version whose seed you know. Open `/vtp` → Settings and paste the seed into World seed. It should apply immediately without a Set button. Use Show/Hide to reveal or mask it; close and reopen Settings, then reconnect, to check the saved value and visibility preference. `/vtp seed <seed>` remains available.
+1. Join a vanilla server matching your client version whose seed you know. Open `/vtp` → Settings and paste the seed into World seed. It should apply immediately without a Set button. Type a seed digit by digit instead: **Seed saved.** should only appear once you stop. Targets added before entering the seed should still be there. Use Show/Hide to reveal or mask it; close and reopen Settings, then reconnect, to check the saved value and visibility preference. `/vtp seed <seed>` remains available.
 2. Open an untraded librarian's trades. The HUD either finds an observed match or remains **Check alignment in /vtp**.
 3. For calibration, record at least five consecutive rerolls from that same librarian. Include a `none` observation for rounds without a book.
-4. Click **Add observation** below the trading screen after each generated round. The Calibrate tab should list its enchantment, level, and base price, or No book. Double-click and reopen the same trades: only one observation should remain. A discounted book should retain its original base price in calibration.
-5. Each addition checks calibration. When there is one match, expect **Sequence calibrated**, a green **Calibrated** merchant button, and an aligned forecast. If several matches remain, record another reroll. The manual Calibrate form also checks automatically after Add observation or Add no book; commands such as `/vtp calibrate efficiency 3; none; mending 1` remain available.
+4. Click **Add to calibration** below the trading screen after each generated round. The Calibrate tab should list its enchantment, level, and base price, or No book. Double-click and reopen the same trades: only one observation should remain. A discounted book should retain its original base price in calibration.
+5. Each addition checks calibration. When there is one match, expect **Sequence calibrated**, a green **Calibrated** merchant button, and an aligned forecast. If several matches remain, the button reads **Added**; record another reroll. The manual Calibrate form also checks automatically after Add observation or Add no book; commands such as `/vtp calibrate efficiency 3; none; mending 1` remain available.
 6. Try confirming a candidate while looking at a different villager, or after another reroll.
 7. Have another player generate librarian trades, then open your librarian's next set.
 8. In the manual Calibrate form, select an enchantment and level and enter part of a price. Close the menu, check the villager, and reopen within a minute: all three inputs should remain. Wait over a minute after closing, or select a different villager, to check that the unfinished draft expires.
@@ -87,21 +87,21 @@ Expected: the HUD reports that the forecast is unavailable/unsupported. It shoul
 
 ## 8. HUD and GUI layout
 
-1. Change Options → Video Settings → GUI Scale between 1, 2, 3, and Auto where your resolution supports them. Open `/vtp` at each scale and visit all five tabs.
+1. Change Options → Video Settings → GUI Scale between 1, 2, 3, and Auto where your resolution supports them. Open `/vtp` at each scale and visit every tab: four in singleplayer, and Calibrate as well on multiplayer.
 2. Check that every button stays on screen. Scroll long enchantment, sequence, profession, and observation lists; use the scrollbar or focus a list and use arrow keys, Page Up/Down, and Enter.
-3. Add and remove a target. On multiplayer, choose an enchantment in Calibrate, add an observation and a no-book round, then search for matches.
+3. Choose an enchantment to show its level and price, add it, then remove it with the cross on its row. Repeat with the Delete key. On multiplayer, choose an enchantment in Calibrate, add an observation and a no-book round, then search for matches.
 4. Reroll a librarian while watching the HUD. **>** must stay in the same row; no label should alternate between `0` and `now`. Reopening unchanged trades must leave the rows unchanged.
 5. Check that the HUD panels keep equal widths when enchantment names and prices change. Long names are shortened on the HUD and can be read in full by hovering their Sequence entries.
 6. Toggle **Level preview** in Settings → **HUD settings**, then Apply. Press F1 and open other screens: the world HUD should stay hidden except for the preview in HUD settings. In a merchant screen, the compact target display should not cover inventory slots.
 7. Hover clipped text for details. Normal synchronization messages belong in Settings, and emerald prices use the icon/price column.
 
-Expected: dark gray frames, white shadowed text, green accents, item icons, equal-width HUD panels, stable row labels, and no overlap or clipping at any supported GUI scale. Accent changes apply immediately; HUD options use Apply/Cancel. **Done** also saves the search limit.
+Expected: dark gray frames, white shadowed text, green accents, item icons, equal-width HUD panels, stable row labels, and no overlap or clipping at any supported GUI scale. Accent changes apply immediately; HUD options are saved by every way out except Cancel. **Done** also saves the search limit.
 ## 9. Accent color and level buttons
 
 1. Open `/vtp` → Settings. The **HUD Style** option and moving frame outlines should be gone.
-2. Open **Settings**. The square **Accent color** area and **HUD settings** button should share a top edge, with matching Accent color / General headings. Drag the square and the horizontal rainbow strip underneath, or use arrow keys while either is focused. Enter **Red 44**, **Green 51**, **Blue 164**: the preview should turn blue and **Hex** should read **#2C33A4**. Enter **#3399FF**: RGB should change to **51 / 153 / 255**. Presets should synchronize every field too. Highlights should update immediately; close settings and reopen the game to verify the color persists.
-3. Try an incomplete or invalid Hex value, an empty RGB field, or a channel value of **256**: the text should turn red and the accent should keep its last valid color. **0** and **255** should work. Reset should restore the default green and synchronize RGB and Hex. Repeat at GUI scales 1, 2 and 3, including a small window: the color area should stay square, the English labels should remain readable, and no fields should overlap the footer.
-4. In Targets, choose Efficiency: all five level buttons should be enabled. Select 5 and add it.
+2. Open **Settings**. The World and Appearance panels should have matching heights. Choose **Custom** beside Accent color to open the picker in the Appearance column; the panel should grow downwards smoothly with the presets moving along, and **Close** (**Back** in small windows) should fold it again and keep the color. Drag the square and the horizontal rainbow strip underneath, or use arrow keys while either is focused. Enter **Red 44**, **Green 51**, **Blue 164**: the color chip should turn blue and **Hex** should read **#2C33A4**. Enter **#3399FF**: RGB should change to **51 / 153 / 255**. Presets should synchronize every field too. Highlights should update immediately; close settings and reopen the game to verify the color persists.
+3. Try an incomplete or invalid Hex value, an empty RGB field, or a channel value of **256**: the text should turn red and the accent should keep its last valid color. **0** and **255** should work. Reset should restore the default green and synchronize RGB and Hex. Repeat at GUI scales 1, 2 and 3, including a small window: the color area should stay square, the English labels should remain readable, and no fields should overlap the Done button.
+4. In Targets, no level or price controls should appear until you choose an enchantment. Choose Efficiency: all five level buttons should be enabled. Select 5 and add it.
 5. Switch to Mending: only 1 should be enabled and selected. Clicking a disabled button must not create an impossible target.
 6. Choose Unbreaking: levels 1–3 should be enabled and 4–5 gray. Change the numeral format in Settings and verify the same five choices still work.
 
@@ -119,12 +119,12 @@ When a visibility rule hides the HUD, its panels, text and icons should fade tog
 7. Repeat the relevant checks at GUI Scale 1, 2, 3 and Auto. Hidden HUDs must not alter reroll counts or lose saved targets.
 ## 11. Live size preview and grouped HUD options
 
-1. Select a librarian, then open /vtp → Settings → **HUD settings**. The box should be centered horizontally and vertically. The visibility choices should sit under **When to hide the HUD**, with explanations on hover.
-2. Drag the size slider left and right. The other controls should disappear during the drag, leaving an unblurred world and HUD that resizes immediately.
+1. Select a librarian, then open /vtp → Settings → **HUD settings**. The panel should sit at the bottom left, below the Target panel and at the same width as it, without covering any HUD panel at 100%. The visibility choices should sit under **When to hide**. Only the selected rule's explanation or value should appear below them.
+2. Drag the size slider left and right. The HUD should resize immediately against an unblurred world. If it grows into the settings panel, everything except the slider should disappear until you release it.
 3. Release the slider: all controls should return. Cancel and check that the HUD retains its original size. Repeat and Apply to save the new size.
 4. Toggle the HUD off and Apply. Reopen HUD settings: the preview should still work so sizing is possible even while the normal HUD is disabled. Turn it back on and Apply.
 5. Try different Minecraft GUI scales and window sizes. Large HUDs should fit the available space, and all panels should keep matching widths.
-6. Open HUD settings before selecting a villager: it should identify its example as a sample preview. Resizing must not select a villager or change prediction state.
+6. Open HUD settings before selecting a villager: the panel should be marked **Sample**. Resizing must not select a villager or change prediction state.
 
 ## 12. Cheapest price and manual entry
 
@@ -132,7 +132,7 @@ When a visibility rule hides the HUD, its panels, text and icons should fade tog
 2. Add the target. Hover the saved target to confirm its maximum base price is 10 emeralds. The prediction should accept a 10-emerald Mending I trade and reject a higher base price.
 3. Keep Cheapest selected, switch to Efficiency and level 5: the box should change to **17**. Level 1 should change it to **5**. Frost Walker II should show **16**.
 4. Move right from Cheapest: the values should be 5, 6, 7, …, 64. The small box must follow the slider.
-5. Type 23 in the box: the slider should show **Max: 23**. Switching enchantments should keep this manual limit. Invalid values such as 0, 65, or letters must disable Add target.
+5. Type 23 in the box: the slider should move to match, with **Max price** above it. Switching enchantments should keep this manual limit. Invalid values such as 0, 65, or letters must disable Add target.
 6. Restart the world and hover the saved Mending target: the 10-emerald limit should persist. Compare undiscounted base prices, not curing/reputation discounts.
 
 ## 13. Locked book lists and predictions
@@ -144,11 +144,48 @@ When a visibility rule hides the HUD, its panels, text and icons should fade tog
 5. Look at a Master. All observed books should remain listed, with no predictions beyond tier V.
 6. Make one trade with a Novice without leveling it up. It should use the locked display too, without a reroll countdown for an absent target. On multiplayer, open its trades so the client receives its XP.
 
+## 14. Tracking other trades
+
+1. In singleplayer, look at an untraded mason and open `/vtp` → **Trades**. Mason should already be selected. Choose **IV**: 33 trades should each show **6%**.
+2. Click a terracotta. It should turn green, appear in **Targets** with **IV**, and show on the HUD as **Next mason to reach IV** or, for example, **3rd mason to reach IV**. Clicking it again should remove it.
+3. Open **Sequence** → **IV**. The tracked terracotta should be highlighted at the same position as the HUD's count.
+4. Level other masons to Expert. The count should drop by one for each of them, and the predicted mason should receive the trade.
+5. Track a Novice farmer trade. The HUD should count rerolls, and replacing the composter that many times should produce it. Track **Sell Pumpkin** at Apprentice: the HUD should count farmers instead.
+6. Look at a librarian. The farmer target should not appear. In HUD settings switch **Librarian trades** to **All**: the preview should list bookshelves, paper and similar trades at once. Cancel should restore books only; Apply should keep all trades after restarting.
+7. Look at an untraded weaponsmith and open **Sequence** → **I**. Later iron swords should list their enchantments and prices. Replace the grindstone a few times: each round should match the forecast, enchantments and price included. Level a toolsmith to Journeyman or higher and compare its enchanted tools with **Level preview**.
+8. Look at a leatherworker. Forecasts should show the dyed icons, and rerolling should produce the same colors. Also compare a farmer's Expert stew and a fletcher's Master arrows. For a Novice mason, Sequence should end with **Every mason offers these, so there is nothing to wait for.**
+9. Look at a cartographer and open **Sequence** → **IV**. The first line should name its biome. In **Trades** → **IV**, banners of other biomes should read **Other biomes**. Level it up: its banners and explorer maps should match.
+10. Save and reopen the world. Trade targets and a levelled villager's observed trades should remain.
+
+## 15. Villager picker
+
+1. Look at a mason and open `/vtp` → **Sequence**. The icon left of the panels should be a villager face (**Auto**), and the page should list the mason's trades.
+2. Hover the icon. It should unfold to the left and down into **Auto** and all 13 professions, without scrolling at GUI sizes of 640×360 and larger. Moving away should close it, but slipping a few pixels past its edge should not. Clicking without moving off the icon should change nothing.
+3. Pick **Toolsmith** without having met one. Sequence should list toolsmith rounds from **+1**. Level a toolsmith to that tier: it should get the first round, and the list should move up by one.
+4. Open **Targets**. The left list should hold toolsmith trades, and only toolsmith targets should be listed on the right, with a count of the others. Pick **Librarian**: the left list should show enchantments.
+5. Close settings. The HUD should still show the mason. Reopen settings and pick **Auto**: both pages should show the mason again.
+6. Use GUI Scale 3 at 1280×720. The icon should stand at the start of the tab strip, and the menu should drop below it.
+
+## 16. Favorites, reroll note and server warning
+
+1. Open **Targets** with a librarian picked. Every enchantment on the left should start with a star outline. Click the star of Unbreaking: **Unbreaking 3** should appear at the top with a yellow star and a thin line below it. Click its star again: it should return to its place in the list.
+2. Choose Sharpness, select level 4 and click its star: the favorite should read **Sharpness 4**. Choose another enchantment, then click the favorite: level 4 should be selected.
+3. Pick **Mason**: no enchantments should be listed, and starring a trade should move it to the top without tracking it. Open a different world, then restart the game: all favorites should remain.
+4. Hover **How rerolls work** at the bottom left on every page and at GUI scales 1 to 3. The note should unfold upwards, be readable in full, and close when you move away.
+5. On multiplayer, run `/vtp calibrate reset` and open **Sequence**. An amber **Not synced** line should be on top. It should disappear once the HUD stops saying **Check alignment in /vtp**. Singleplayer never shows it.
+6. Right-click the search field in Targets, the maximum price, the search limit and the Hex field: each should become empty with the cursor in it. An empty search limit counts as 500. Right-click **Levels** and, in HUD settings, **Show HUD**: they should change like on a left click. The gray highlight of these rows should surround their whole text.
+7. Right-click a favorite, a row in the Targets panel, and a tracked trade in the Trades tab: each should be removed.
+8. Press **V** and then the inventory key in every tab and in HUD settings: the whole menu should close. With the cursor in the search field both should type instead; after a click beside the field they should close the menu again.
+9. Open HUD settings: its panel should glide from the Appearance panel to the bottom left while the HUD preview slides in from the top. Leaving should play it backwards. Change an option and leave with Esc, **V** and the inventory key: it should be saved each time, and only **Cancel** should drop it.
+10. Run `/vtp target mendin` and `/vtp target mending 3`. Both should be refused with the reason. With the seed hidden in Settings, `/vtp status` should say **set (hidden)**.
+
+On multiplayer, repeat section 6 with a Novice farmer. Every round should be recorded with one click, and the Calibrate tab should list its trades without the manual form.
+
 ## If something fails
 
 Run `/vtp status`, then reproduce the issue with `/vtp debug true`. Keep:
 
-- The status output and `logs/latest.log`.
+- The status output and `logs/latest.log`. The log contains the world seed and server address; remove them before posting it publicly.
 - Whether this was singleplayer or multiplayer.
 - Minecraft, Fabric, and VTP versions, plus any server datapacks/trading plugins.
 - The predicted trade, actual trade, and the exact action sequence.

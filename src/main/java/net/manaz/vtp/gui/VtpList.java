@@ -1,8 +1,8 @@
 package net.manaz.vtp.gui;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.narration.*;
 import net.minecraft.client.input.*;
 import net.minecraft.network.chat.Component;
@@ -10,113 +10,217 @@ import net.minecraft.world.item.ItemStack;
 import com.mojang.blaze3d.platform.InputConstants;
 import java.util.*;
 
-/** Clipped item rows with native input, narration and subtle green selection feedback. */
-public final class VtpList extends AbstractWidget {
-    public record Entry(String text, String suffix, ItemStack icon, List<ItemStack> trade,
-                        String tooltip, boolean highlight, Runnable action) {
-        public static Entry text(String text, Runnable action) {
-            return new Entry(text, "", ItemStack.EMPTY, List.of(), text, false, action);
+import static net.manaz.vtp.VtpText.tr;
+
+/** HUD rows that scroll: muted prefix, name, right-aligned price. Sits directly on a panel, without its own box. */
+public final class VtpList extends VtpWidgetBase {
+    public enum Mark { NONE, SELECTED, MATCH, HEADING, WARNING }
+
+    /** A negative price is not drawn. Removable rows show a cross on hover and accept Delete. {@code group} draws a line above the row.
+     * Rows with a {@code star} action start with a star, filled when {@code starred}. A right click runs {@code clear}, or else takes the star away. */
+    public record Entry(String prefix, String text, int price, ItemStack icon, List<ItemStack> trade,
+                        String tooltip, Mark mark, Runnable action, Runnable remove, String note, boolean group,
+                        Runnable star, boolean starred, String starHint, Runnable clear) {
+        public static Entry of(String prefix, String text, int price) {
+            return new Entry(prefix, text, price, ItemStack.EMPTY, List.of(), "", Mark.NONE, null, null, "", false, null, false, "", null);
+        }
+        public static Entry text(String text) { return of("", text, -1); }
+        public Entry icon(ItemStack value) { return new Entry(prefix, text, price, value, trade, tooltip, mark, action, remove, note, group, star, starred, starHint, clear); }
+        /** First cost, optional second cost, result. */
+        public Entry trade(ItemStack a, ItemStack b, ItemStack result) {
+            return new Entry(prefix, text, price, icon, List.of(a, b, result), tooltip, mark, action, remove, note, group, star, starred, starHint, clear);
+        }
+        public Entry label(String value) { return new Entry(prefix, value, price, icon, trade, tooltip, mark, action, remove, note, group, star, starred, starHint, clear); }
+        public Entry tooltip(String value) { return new Entry(prefix, text, price, icon, trade, value, mark, action, remove, note, group, star, starred, starHint, clear); }
+        public Entry mark(Mark value) { return new Entry(prefix, text, price, icon, trade, tooltip, value, action, remove, note, group, star, starred, starHint, clear); }
+        public Entry action(Runnable value) { return new Entry(prefix, text, price, icon, trade, tooltip, mark, value, remove, note, group, star, starred, starHint, clear); }
+        /** Muted text in the price column, for lists whose rows have no price. */
+        public Entry note(String value) { return new Entry(prefix, text, price, icon, trade, tooltip, mark, action, remove, value, group, star, starred, starHint, clear); }
+        public Entry remove(Runnable value) { return new Entry(prefix, text, price, icon, trade, tooltip, mark, action, value, note, group, star, starred, starHint, clear); }
+
+        public Entry clear(Runnable value) { return new Entry(prefix, text, price, icon, trade, tooltip, mark, action, remove, note, group, star, starred, starHint, value); }
+        /** First row of a group that belongs together, such as one villager's trades. */
+        public Entry startsGroup() { return new Entry(prefix, text, price, icon, trade, tooltip, mark, action, remove, note, true, star, starred, starHint, clear); }
+        /** {@code name} says what the star stands for, which can be more precise than the row. */
+        public Entry star(boolean on, String name, Runnable toggle) {
+            return new Entry(prefix, text, price, icon, trade, tooltip, mark, action, remove, note, group, toggle, on,
+                    tr(on ? "list.unstar" : "list.star", name), clear);
+        }
+
+        /** Text about the rows around it, rather than a row of its own. */
+        private boolean heading() { return mark == Mark.HEADING || mark == Mark.WARNING; }
+        private boolean blank() { return text.equals("—") || text.equals("…"); }
+        private String narration() {
+            return (prefix.isEmpty() ? "" : prefix + " ") + (blank() ? tr("no_book") : text)
+                    + (price >= 0 ? ", " + tr("emeralds", price) : "") + (mark == Mark.MATCH ? ", " + tr("list.tracked") : "") + (starred ? ", " + tr("list.favorite") : "") + (tooltip.isEmpty() ? "" : ". " + tooltip)
+                    + (star == null ? "" : ". " + tr("list.press_star", starHint))
+                    + (remove == null ? "" : ". " + tr("list.press_delete"));
         }
     }
-    private static final int ROW = 20;
+
+    private static final int REMOVE_OFFSET = 34, REMOVE_WIDTH = 12, STAR_WIDTH = 14, SEPARATOR = 0x30FFFFFF;
+    private final int row;
     private List<Entry> entries = List.of();
-    private int offset, selected = -1;
-    private boolean dragging;
+    private String empty = "—";
+    private int offset, selected = -1, prefixWidth;
+    private boolean dragging, quiet;
+    private float emphasis = 1;
     private final Map<Integer, VtpMotion.Value> hoverMotion = new HashMap<>();
-    public VtpList(int x, int y, int w, int h, String title) {
-        super(x, y, w, h, Component.literal(title));
+
+    public VtpList(int x, int y, int w, int h, String title) { this(x, y, w, h, VtpUi.ROW, title); }
+    public VtpList(int x, int y, int w, int h, int rowHeight, String title) {
+        super(x, y, w, h, Component.literal(title)); row = rowHeight;
     }
+    /** A list placed on a panel's grid, so its text and prices line up with the panel header. */
+    public static VtpList inPanel(int panelX, int y, int panelWidth, int h, int rowHeight, String title) {
+        return new VtpList(panelX + 3, y, panelWidth - 6, h, rowHeight, title);
+    }
+
     public void entries(List<Entry> values) {
         entries = List.copyOf(values); offset = Math.clamp(offset, 0, maxOffset());
         selected = Math.min(selected, entries.size() - 1);
         hoverMotion.keySet().removeIf(index -> index >= entries.size());
+        Font font = Minecraft.getInstance().font;
+        int widest = entries.stream().mapToInt(e -> font.width(e.prefix())).max().orElse(0);
+        prefixWidth = widest == 0 ? 0 : Math.max(19, widest + 6);
     }
+    public void empty(String message) { empty = message; }
     public int offset() { return offset; }
     public void offset(int value) { offset = Math.clamp(value, 0, maxOffset()); }
-    public void selected(int value) { selected = value; }
-    public int selected() { return selected; }
+    public void reveal(int index) {
+        if (index < offset) offset(index);
+        if (index >= offset + visibleRows()) offset(index - visibleRows() + 1);
+    }
+    /** Moves the keyboard cursor without running the row. */
+    void select(int index) { selected = index; reveal(index); }
+    boolean dragging() { return dragging; }
+    /** Holds tooltips back while a list appears under a cursor that did not ask for a row yet. */
+    void quiet(boolean value) { quiet = value; }
+    /** Fades highlights and selection marks, from 0 to 1. */
+    void emphasis(float value) { emphasis = value; }
     public int size() { return entries.size(); }
-    private int visibleRows() { return Math.max(1, (height - 4) / ROW); }
+    public List<Entry> rows() { return entries; }
+    public int rowHeight() { return row; }
+    private int visibleRows() { return Math.max(1, height / row); }
     private int maxOffset() { return Math.max(0, entries.size() - visibleRows()); }
+    private int right() { return getX() + width - 7; }
+    private boolean overRemove(Entry e, double mx) {
+        int x = right() - REMOVE_OFFSET;
+        return e.remove() != null && mx >= x && mx < x + REMOVE_WIDTH;
+    }
+    private int starX() { return getX() + 5 + prefixWidth; }
+    private boolean overStar(Entry e, double mx) { return e.star() != null && mx >= starX() - 3 && mx < starX() + STAR_WIDTH - 2; }
 
-    @Override protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
+    @Override protected void extractWidget(GuiGraphicsExtractor g, int mx, int my, float delta) {
         var font = Minecraft.getInstance().font;
         int x = getX(), y = getY();
-        VtpUi.slot(g, x, y, width, height);
-        g.enableScissor(x + 1, y + 1, x + width - 1, y + height - 1);
-        if (entries.isEmpty()) g.text(font, "—", x + 7, y + 7, VtpUi.TEXT, true);
+        if (entries.isEmpty()) {
+            VtpUi.note(g, font, empty, x + 5, y + 4, width - 12, Math.max(1, (height - 4) / 10), VtpUi.MUTED, mx, my);
+            return;
+        }
+        g.enableScissor(x, y, x + width, y + height);
         for (int r = 0; r < visibleRows() && offset + r < entries.size(); r++) {
-            int index = offset + r, ry = y + 2 + r * ROW;
-            Entry e = entries.get(index);
-            boolean hovered = mx >= x + 1 && mx < x + width - 8 && my >= ry && my < ry + ROW;
-            boolean marked = selected == index || e.highlight();
-            float glow = hoverMotion.computeIfAbsent(index, ignored -> new VtpMotion.Value())
-                    .sample(marked || hovered && e.action() != null ? 1 : 0);
-            if (glow > 0) {
-                g.fill(x + 2, ry, x + width - 8, ry + ROW, VtpUi.alpha(VtpUi.accent(), glow * 0.09f));
-                if (marked) g.fill(x + 2, ry + 2, x + 3, ry + ROW - 2, VtpUi.alpha(VtpUi.accent(), glow * 0.8f));
-            }
-            int tx = x + 6;
-            if (!e.trade().isEmpty()) {
-                int sx = tx;
-                for (int i = 0; i < e.trade().size(); i++) {
-                    if (i == 1 && e.trade().get(i).isEmpty()) continue;
-                    if (i == 2) {
-                        g.fill(sx, ry + 8, sx + 9, ry + 10, VtpUi.TEXT);
-                        for (int a = 0; a < 4; a++) g.fill(sx + 6 + a, ry + 5 + a, sx + 7 + a, ry + 13 - a, VtpUi.TEXT);
-                        sx += 14;
-                    }
-                    else if (i == 1) { g.text(font, "+", sx, ry + 6, VtpUi.TEXT, true); sx += 9; }
-                    var stack = e.trade().get(i);
-                    if (!stack.isEmpty()) {
-                        g.item(stack, sx, ry + 1);
-                        g.itemDecorations(font, stack, sx, ry + 1);
-                        if (hovered && mx >= sx && mx < sx + 16) g.setTooltipForNextFrame(font, stack, mx, my);
-                    }
-                    sx += 20;
-                }
-                tx = sx + 4;
-            } else if (!e.icon().isEmpty()) {
-                g.item(e.icon(), tx, ry + 1); tx += 20;
-            }
-            boolean emeraldPrice = e.suffix().endsWith(" em");
-            String suffix = emeraldPrice ? e.suffix().substring(0, e.suffix().length() - 3) : e.suffix();
-            int suffixW = suffix.isEmpty() ? 0 : font.width(suffix) + (emeraldPrice ? 23 : 6);
-            if (e.trade().isEmpty() || x + width - 12 - tx - suffixW >= 50)
-                g.text(font, VtpUi.fitBook(font, e.text(), Math.max(0, x + width - 12 - tx - suffixW)), tx, ry + 6,
-                    e.highlight() ? VtpUi.accentText() : VtpUi.TEXT, true);
-            if (!suffix.isEmpty()) {
-                int sx = x + width - 12 - (emeraldPrice ? 17 : 0) - font.width(suffix);
-                g.text(font, suffix, sx, ry + 6, VtpUi.MUTED, true);
-                if (emeraldPrice) g.item(VtpIcons.of(net.minecraft.world.item.Items.EMERALD), x + width - 27, ry + 1);
-            }
-            if (hovered && e.trade().isEmpty() && !e.tooltip().isEmpty())
-                VtpUi.tooltip(g, font, e.tooltip(), mx, my);
+            int index = offset + r;
+            boolean hovered = isHovered() && mx < x + width - 6 && my >= y + r * row && my < y + (r + 1) * row;
+            // The panel's header already separates the first visible row.
+            if (r > 0 && entries.get(index).group()) g.fill(x + 2, y + r * row, x + width - 5, y + r * row + 1, SEPARATOR);
+            extractRow(g, font, entries.get(index), index, y + r * row, hovered, mx, my);
         }
         g.disableScissor();
         if (maxOffset() > 0) {
-            int track = height - 4;
-            int thumb = Math.max(12, track * visibleRows() / entries.size());
-            int top = y + 2 + (track - thumb) * offset / maxOffset();
-            g.fill(x + width - 7, y + 2, x + width - 2, y + height - 2, 0xFF181818);
-            g.fill(x + width - 7, top, x + width - 2, top + thumb, 0xFF505050);
-            g.fill(x + width - 7, top, x + width - 6, top + thumb - 1, 0xFF747474);
+            int thumb = thumb(), top = y + (height - thumb) * offset / maxOffset();
+            g.fill(x + width - 2, y, x + width, y + height, 0x20FFFFFF);
+            g.fill(x + width - 2, top, x + width, top + thumb, dragging ? VtpUi.TEXT : 0xFF808080);
         }
     }
 
+    private void extractRow(GuiGraphicsExtractor g, Font font, Entry e, int index, int y, boolean hovered, int mx, int my) {
+        int x = getX(), textX = x + 5, textY = y + (row - 8) / 2, itemY = y + (row - 16) / 2;
+        boolean cursor = isFocused() && selected == index;
+        // Rows without an action still light up faintly, linking a name to its price across the panel.
+        float strength = e.action() != null || e.remove() != null || e.mark() == Mark.SELECTED ? 0.08f : 0.04f;
+        float glow = hoverMotion.computeIfAbsent(index, ignored -> new VtpMotion.Value())
+                .sample(hovered && !e.heading() || cursor || e.mark() == Mark.SELECTED ? 1 : 0);
+        if (glow > 0) g.fill(x, y, x + width - 3, y + row, VtpUi.alpha(0xFFFFFFFF, glow * strength * emphasis));
+        if (e.mark() == Mark.SELECTED || e.mark() == Mark.MATCH)
+            g.fill(x, y + 1, x + 1, y + row - 2, VtpUi.alpha(VtpUi.accent(), 0.7f * emphasis));
+
+        if (!e.prefix().isEmpty()) g.text(font, e.prefix(), textX, textY, VtpUi.MUTED, true);
+        textX += prefixWidth;
+        boolean overStar = hovered && overStar(e, mx);
+        if (e.star() != null) {
+            VtpUi.star(g, textX, y + (row - 9) / 2, e.starred(), e.starred() ? VtpUi.FAVORITE : overStar || cursor ? VtpUi.TEXT : VtpUi.DISABLED);
+            textX += STAR_WIDTH;
+        }
+        if (!e.trade().isEmpty()) {
+            // Fixed columns: arrows and results line up whether or not a trade has a second cost.
+            extractStack(g, font, e.trade().get(0), textX, itemY, hovered, mx, my);
+            extractStack(g, font, e.trade().get(1), textX + 18, itemY, hovered, mx, my);
+            g.fill(textX + 38, textY + 3, textX + 45, textY + 5, VtpUi.MUTED);
+            for (int a = 0; a < 4; a++) g.fill(textX + 43 + a, textY + a, textX + 44 + a, textY + 8 - a, VtpUi.MUTED);
+            extractStack(g, font, e.trade().get(2), textX + 51, itemY, hovered, mx, my);
+            textX += 73;
+        } else if (!e.icon().isEmpty()) {
+            g.item(e.icon(), textX, itemY); textX += 20;
+        }
+
+        String price = e.price() < 0 ? e.note() : String.valueOf(e.price());
+        int reserved = e.remove() != null ? REMOVE_OFFSET : price.isEmpty() ? 0 : font.width(price) + 6;
+        int room = right() - textX - reserved;
+        String fitted = e.heading() ? VtpUi.fit(font, e.text(), room) : VtpUi.fitEnchantments(font, e.text(), room);
+        int color = e.mark() == Mark.MATCH ? VtpUi.accentText()
+                : e.mark() == Mark.WARNING ? VtpUi.WARNING : e.mark() == Mark.HEADING || e.blank() ? VtpUi.MUTED : VtpUi.TEXT;
+        g.text(font, fitted, textX, textY, color, true);
+        if (!price.isEmpty()) g.text(font, price, right() - font.width(price), textY, VtpUi.MUTED, true);
+
+        boolean overRemove = hovered && overRemove(e, mx);
+        if (e.remove() != null && (hovered || cursor))
+            g.text(font, "×", right() - REMOVE_OFFSET + 3, textY, overRemove ? VtpUi.INVALID : VtpUi.MUTED, true);
+        // Item icons keep their own tooltips; the rest of the row explains the trade.
+        if (!hovered || quiet || !e.trade().isEmpty() && mx < textX - 4) return;
+        if (overRemove) VtpUi.tooltip(g, font, tr("list.remove"), mx, my);
+        else if (overStar) VtpUi.tooltip(g, font, e.starHint(), mx, my);
+        else if (!e.tooltip().isEmpty() || !fitted.equals(e.text()))
+            VtpUi.tooltip(g, font, e.tooltip().isEmpty() ? e.text() : e.tooltip(), mx, my);
+    }
+    private static void extractStack(GuiGraphicsExtractor g, Font font, ItemStack stack, int x, int y, boolean hovered, int mx, int my) {
+        if (stack.isEmpty()) return;
+        g.item(stack, x, y);
+        g.itemDecorations(font, stack, x, y);
+        if (hovered && mx >= x && mx < x + 16) g.setTooltipForNextFrame(font, stack, mx, my);
+    }
+
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (event.button() != InputConstants.MOUSE_BUTTON_RIGHT) return super.mouseClicked(event, doubleClick);
+        if (!isActive() || !isMouseOver(event.x(), event.y()) || event.x() >= getX() + width - 6) return false;
+        int index = offset + (int) (event.y() - getY()) / row;
+        if (index < 0 || index >= entries.size() || index >= offset + visibleRows()) return false;
+        Entry e = entries.get(index);
+        Runnable clear = e.starred() && (e.clear() == null || overStar(e, event.x())) ? e.star() : e.clear();
+        if (clear == null) return false;
+        // Another row takes this place, so the keyboard cursor does not stay.
+        selected = -1;
+        playDownSound(Minecraft.getInstance().getSoundManager());
+        clear.run();
+        return true;
+    }
     @Override public void onClick(MouseButtonEvent event, boolean doubleClick) {
-        if (event.x() >= getX() + width - 8 && maxOffset() > 0) {
+        if (event.x() >= getX() + width - 6 && maxOffset() > 0) {
             dragging = true; dragTo(event.y()); return;
         }
-        int index = offset + (int) (event.y() - getY() - 2) / ROW;
+        int index = offset + (int) (event.y() - getY()) / row;
         if (index >= 0 && index < entries.size() && index < offset + visibleRows()) {
             selected = index;
-            if (entries.get(index).action() != null) entries.get(index).action().run();
+            Entry e = entries.get(index);
+            if (overRemove(e, event.x())) e.remove().run();
+            else if (overStar(e, event.x())) e.star().run();
+            else if (e.action() != null) e.action().run();
         }
     }
+    private int thumb() { return Math.max(12, height * visibleRows() / entries.size()); }
     private void dragTo(double y) {
-        int track = height - 4, thumb = Math.max(12, track * visibleRows() / entries.size());
-        offset((int) Math.round((y - getY() - 2 - thumb / 2.0) * maxOffset() / Math.max(1, track - thumb)));
+        int thumb = thumb();
+        offset((int) Math.round((y - getY() - thumb / 2.0) * maxOffset() / Math.max(1, height - thumb)));
     }
     @Override protected void onDrag(MouseButtonEvent event, double dx, double dy) { if (dragging) dragTo(event.y()); }
     @Override public void onRelease(MouseButtonEvent event) { dragging = false; }
@@ -132,20 +236,20 @@ public final class VtpList extends AbstractWidget {
             int step = key == InputConstants.KEY_PAGEUP || key == InputConstants.KEY_PAGEDOWN ? visibleRows() : 1;
             selected = key == InputConstants.KEY_HOME ? 0 : key == InputConstants.KEY_END ? entries.size() - 1
                     : Math.clamp(selected + (key == InputConstants.KEY_UP || key == InputConstants.KEY_PAGEUP ? -step : step), 0, entries.size() - 1);
-            if (selected < offset) offset(selected);
-            if (selected >= offset + visibleRows()) offset(selected - visibleRows() + 1);
+            reveal(selected);
             return true;
         }
-        if ((key == InputConstants.KEY_RETURN || key == InputConstants.KEY_SPACE) && selected >= 0 && selected < entries.size()) {
-            Runnable action = entries.get(selected).action();
-            if (action != null) { playDownSound(Minecraft.getInstance().getSoundManager()); action.run(); }
-            return true;
-        }
-        return false;
+        if (selected < 0 || selected >= entries.size()) return false;
+        Entry e = entries.get(selected);
+        Runnable action = key == InputConstants.KEY_RETURN || key == InputConstants.KEY_SPACE ? e.action()
+                : key == InputConstants.KEY_F ? e.star()
+                : key == InputConstants.KEY_DELETE ? e.remove() : null;
+        if (action != null) { playDownSound(Minecraft.getInstance().getSoundManager()); action.run(); }
+        return action != null || key == InputConstants.KEY_RETURN || key == InputConstants.KEY_SPACE;
     }
     @Override protected void updateWidgetNarration(NarrationElementOutput output) {
         output.add(NarratedElementType.TITLE, getMessage());
-        if (selected >= 0 && selected < entries.size()) output.add(NarratedElementType.USAGE, entries.get(selected).tooltip());
-        else output.add(NarratedElementType.USAGE, "Use arrow keys to browse, Enter to select.");
+        output.add(NarratedElementType.USAGE, selected >= 0 && selected < entries.size() ? entries.get(selected).narration()
+                : entries.isEmpty() ? empty : tr("list.usage"));
     }
 }

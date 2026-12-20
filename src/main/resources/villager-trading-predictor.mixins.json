@@ -6,6 +6,7 @@
     "accessor.VillagerTradeAccessor",
     "accessor.SequenceFunctionAccessor",
     "MerchantScreenMixin",
+    "MerchantScreenHookMixin",
     "GuiItemRenderStateMixin",
     "GuiRendererMixin",
     "MultiPlayerGameModeMixin",
@@ -15,7 +16,9 @@
     "accessor.XoroshiroSourceAccessor",
     "accessor.XoroshiroStateAccessor",
     "accessor.RandomSequencesAccessor",
-    "accessor.EnchantRandomlyAccessor"
+    "accessor.EnchantRandomlyAccessor",
+    "accessor.EnchantWithLevelsAccessor",
+    "accessor.SetRandomPotionAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

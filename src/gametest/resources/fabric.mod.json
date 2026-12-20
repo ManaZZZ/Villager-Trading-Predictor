@@ -7,8 +7,12 @@
     "fabric-client-gametest": [
       "net.manaz.vtp.VtpUniversalGameTest",
       "net.manaz.vtp.VtpGameTest",
+      "net.manaz.vtp.VtpAllTradesGameTest",
+      "net.manaz.vtp.VtpExplorerMapGameTest",
       "net.manaz.vtp.VtpMultiplayerTradeGameTest",
-      "net.manaz.vtp.VtpQolGameTest"
+      "net.manaz.vtp.VtpQolGameTest",
+      "net.manaz.vtp.VtpDedicatedServerGameTest",
+      "net.manaz.vtp.VtpRobustnessGameTest"
     ]
   },
   "depends": {

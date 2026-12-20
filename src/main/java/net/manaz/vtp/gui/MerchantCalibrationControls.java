@@ -1,5 +1,6 @@
 package net.manaz.vtp.gui;
 
+import net.manaz.vtp.VtpText;
 import net.manaz.vtp.compat.ClientCompat;
 
 import net.manaz.vtp.prediction.CalibrationService;
@@ -11,22 +12,26 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.MerchantMenu;
 
-import java.util.function.Consumer;
+import static net.manaz.vtp.VtpText.tr;
 
 /** One click records one received trade round, including its undiscounted prices. */
 public final class MerchantCalibrationControls {
     private final MerchantMenu menu;
     private final VtpButton button;
-    private final int screenWidth;
+    private int screenWidth;
     private String status = "";
     private long statusUntil, capturedRevision = -1;
     private boolean calibrated;
 
-    public MerchantCalibrationControls(MerchantMenu menu, int x, int y, int screenWidth, Consumer<VtpButton> add) {
-        this.menu = menu; this.screenWidth = screenWidth;
-        button = new VtpButton("Add observation", x, y, 132, this::capture);
-        add.accept(button);
+    public MerchantCalibrationControls(MerchantMenu menu) {
+        this.menu = menu;
+        button = new VtpButton(tr("merchant.add"), 0, 0, 132, this::capture);
         tick();
+    }
+    public VtpButton button() { return button; }
+
+    public void position(int x, int y, int screenWidth) {
+        button.setPosition(x, y); this.screenWidth = screenWidth;
     }
 
     private void capture() {
@@ -34,20 +39,21 @@ public final class MerchantCalibrationControls {
         calibrated = result.calibrated(); status = result.message();
         capturedRevision = VillagerTracker.observationRevision(VillagerTracker.getMenuVillagerUuid());
         statusUntil = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-        ClientCompat.overlayMessage(Minecraft.getInstance(), Component.literal("[VTP] " + status)
+        ClientCompat.overlayMessage(Minecraft.getInstance(), VtpText.chatLine(status).copy()
                 .withStyle(calibrated ? ChatFormatting.GREEN : ChatFormatting.GRAY), false);
         tick();
     }
 
     public void tick() {
+        // Wandering traders and the shops of server plugins open the same screen.
+        button.show(VillagerTracker.getMenuVillagerUuid() != null);
         String problem = CalibrationService.captureProblem(menu);
         button.active = problem.isEmpty();
         boolean sameRound = capturedRevision >= 0
                 && capturedRevision == VillagerTracker.observationRevision(VillagerTracker.getMenuVillagerUuid());
-        button.setMessage(Component.literal(sameRound && calibrated ? "Calibrated" : "Add observation"));
+        button.setMessage(VtpText.text(!sameRound ? "merchant.add" : calibrated ? "merchant.calibrated" : "merchant.added"));
         button.selected(sameRound && calibrated);
-        button.setTooltip(Tooltip.create(Component.literal(problem.isEmpty()
-                ? "Record this round's enchantments and base prices, then check calibration." : problem)));
+        button.setTooltip(Tooltip.create(Component.literal(problem.isEmpty() ? tr("merchant.hint") : problem)));
     }
 
     public void extract(GuiGraphicsExtractor g, int mx, int my) {

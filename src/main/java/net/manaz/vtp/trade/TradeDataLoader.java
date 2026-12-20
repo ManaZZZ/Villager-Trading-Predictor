@@ -142,8 +142,8 @@ public class TradeDataLoader {
         if (!registryLogged) {
             registryLogged = true;
             ra.lookup(Registries.TRADE_SET).ifPresentOrElse(
-                    reg -> VillagerTradingPredictor.LOGGER.info("[VTP] Client TRADE_SET registry: {} entries", reg.size()),
-                    ()  -> VillagerTradingPredictor.LOGGER.warn("[VTP] Client TRADE_SET registry: NOT PRESENT")
+                    reg -> VillagerTradingPredictor.LOGGER.debug("[VTP] Client TRADE_SET registry: {} entries", reg.size()),
+                    ()  -> VillagerTradingPredictor.LOGGER.debug("[VTP] Client TRADE_SET registry: not synced, as in vanilla")
             );
         }
         return ra;

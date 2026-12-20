@@ -15,6 +15,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.trading.TradeSet;
 import net.minecraft.world.item.trading.VillagerTrade;
+import net.minecraft.world.level.levelgen.structure.Structure;
 
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -38,7 +39,17 @@ public class ClientTradeRegistry {
     private static final Map<ResourceKey<TradeSet>, TradeSet> tradeSetCache = new HashMap<>();
     private static final Map<TradeSet, HolderLookup.Provider> tradeSetLookups = new IdentityHashMap<>();
     private static RegistryAccess clientAccess = null;
-    private static boolean initialized = false;
+    private static boolean initialized = false, incomplete;
+
+    private static final class StructureNames implements HolderLookup.RegistryLookup<Structure> {
+        @Override public ResourceKey<? extends Registry<? extends Structure>> key() { return Registries.STRUCTURE; }
+        @Override public Lifecycle registryLifecycle() { return Lifecycle.stable(); }
+        @Override public java.util.stream.Stream<Holder.Reference<Structure>> listElements() { return java.util.stream.Stream.empty(); }
+        @Override public java.util.stream.Stream<HolderSet.Named<Structure>> listTags() { return java.util.stream.Stream.empty(); }
+        @Override public Optional<Holder.Reference<Structure>> get(ResourceKey<Structure> id) { return Optional.empty(); }
+        @SuppressWarnings("deprecation")
+        @Override public Optional<HolderSet.Named<Structure>> get(TagKey<Structure> id) { return Optional.of(HolderSet.emptyNamed(this, id)); }
+    }
 
     public static void init() {
         if (initialized) return;
@@ -93,7 +104,12 @@ public class ClientTradeRegistry {
         if (tsJson == null) return Optional.empty();
 
         // Build a local VillagerTrade registry, resolving tags and entries from classpath
-        RegistryOps<JsonElement> vtOps = clientAccess.createSerializationContext(JsonOps.INSTANCE);
+        // Servers do not send structures. Map trades only name them, so a registry that knows every tag by name is enough.
+        List<HolderLookup.RegistryLookup<?>> registries = new ArrayList<>(clientAccess.listRegistries()
+                .filter(reg -> !reg.key().equals(Registries.VILLAGER_TRADE)).toList());
+        if (registries.stream().noneMatch(reg -> reg.key().equals(Registries.STRUCTURE))) registries.add(new StructureNames());
+        incomplete = false;
+        RegistryOps<JsonElement> vtOps = RegistryOps.create(JsonOps.INSTANCE, HolderLookup.Provider.create(registries.stream()));
         MappedRegistry<VillagerTrade> vtReg = new MappedRegistry<>(Registries.VILLAGER_TRADE, Lifecycle.stable());
         Map<TagKey<VillagerTrade>, List<Holder<VillagerTrade>>> tagBindings = new HashMap<>();
 
@@ -104,15 +120,16 @@ public class ClientTradeRegistry {
             }
         }
 
+        // One missing trade would shift every draw, so a partial pool is worse than none.
+        if (incomplete) return Optional.empty();
+
         vtReg.bindTags(tagBindings);
         vtReg.freeze(); // transitions tagSet from "unbound" to "bound" state so tag lookups work
         VillagerTradingPredictor.LOGGER.info("[VTP] VillagerTrade registry: {} entries, {} tags",
                 vtReg.size(), tagBindings.size());
 
         HolderLookup.Provider lookupProvider = HolderLookup.Provider.create(
-                java.util.stream.Stream.concat(
-                        clientAccess.listRegistries().filter(reg -> !reg.key().equals(Registries.VILLAGER_TRADE)),
-                        java.util.stream.Stream.of(vtReg)));
+                java.util.stream.Stream.concat(registries.stream(), java.util.stream.Stream.of(vtReg)));
         RegistryOps<JsonElement> tsOps = RegistryOps.create(JsonOps.INSTANCE, lookupProvider);
         Optional<TradeSet> result = decodeFromPath(tsPath, TradeSet.CODEC, tsOps);
         // HolderSets belong to this local registry, not the server/client trade registry.
@@ -189,6 +206,7 @@ public class ClientTradeRegistry {
                 }
             }
         } else {
+            incomplete = true;
             VillagerTradingPredictor.LOGGER.warn("[VTP] Tag not found on classpath: {}", tagPath);
         }
     }
@@ -208,6 +226,7 @@ public class ClientTradeRegistry {
         String vtPath = dataPath(vtKey, "villager_trade");
         Optional<VillagerTrade> vt = decodeFromPath(vtPath, VillagerTrade.CODEC, vtOps);
         if (vt.isEmpty()) {
+            incomplete = true;
             VillagerTradingPredictor.LOGGER.warn("[VTP] VillagerTrade not found on classpath: {}", vtPath);
             return Optional.empty();
         }

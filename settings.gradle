@@ -7,4 +7,4 @@ pluginManagement {
 }
 plugins { id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0' }
 rootProject.name = 'villager-trading-predictor-universal'
-include 'mc261', 'mc262', 'mc263', 'test2610', 'test2611'
+include 'mc261', 'mc262', 'mc263', 'mc264', 'test2610', 'test2611', 'test2640'

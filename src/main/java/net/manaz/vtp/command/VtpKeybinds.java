@@ -1,5 +1,6 @@
 package net.manaz.vtp.command;
 
+import net.manaz.vtp.VtpText;
 import net.manaz.vtp.compat.ClientCompat;
 
 import com.mojang.blaze3d.platform.InputConstants;
@@ -9,7 +10,6 @@ import net.manaz.vtp.VtpPersistence;
 import net.manaz.vtp.gui.VtpSettingsScreen;
 import net.manaz.vtp.render.VillagerHudRenderer;
 import net.minecraft.client.KeyMapping;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 public class VtpKeybinds {
@@ -44,7 +44,7 @@ public class VtpKeybinds {
                 boolean enabled = !VillagerHudRenderer.isEnabled();
                 VillagerHudRenderer.setEnabled(enabled);
                 VtpPersistence.saveGlobalSettings();
-                client.player.sendSystemMessage(Component.literal("[VTP] Overlay " + (enabled ? "enabled" : "disabled")));
+                client.player.sendSystemMessage(VtpText.chat(enabled ? "command.overlay.on" : "command.overlay.off"));
             }
         });
     }

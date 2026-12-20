@@ -19,6 +19,13 @@ public final class TradeCompat {
     public static int baseCostCount(TradeCost cost) {
         return cost.count() instanceof net.minecraft.world.level.storage.loot.providers.number.ConstantValue value ? (int) value.value() : 1;
     }
+    /** Lowest and highest enchanting level, or null when the roll is not a plain range. */
+    public static int[] enchantingLevels(EnchantWithLevelsAccessor function) {
+        return function.vtp$getLevels() instanceof net.minecraft.world.level.storage.loot.providers.number.UniformGenerator(
+                net.minecraft.world.level.storage.loot.providers.number.ConstantValue min,
+                net.minecraft.world.level.storage.loot.providers.number.ConstantValue max)
+                ? new int[]{Math.round(min.value()), Math.round(max.value())} : null;
+    }
     public static List<LootItemFunction> modifiers(VillagerTrade trade) {
         return ((VillagerTradeAccessor) (Object) trade).vtp$getGivenItemModifiers();
     }

@@ -41,3 +41,7 @@ replay_*.log
 
 # retained universal release JARs
 releases/
+
+# game logs
+
+logs/

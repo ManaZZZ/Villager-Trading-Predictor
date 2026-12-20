@@ -3,15 +3,16 @@
   "id": "villager-trading-predictor",
   "version": "${version}",
   "name": "Villager Trading Predictor",
-  "description": "Predicts enchantment trades at every profession level. Know if a villager is worth keeping before spending a single reroll.",
+  "description": "Predicts every villager's trades before you reroll or level it up, and counts down to the ones you want.",
   "authors": [
-    "Me!"
+    "Alwar Johansen"
   ],
   "contact": {
-    "homepage": "https://fabricmc.net/",
-    "sources": "https://github.com/FabricMC/fabric-example-mod"
+    "homepage": "https://github.com/ManaZZZ/Villager-Trading-Predictor",
+    "sources": "https://github.com/ManaZZZ/Villager-Trading-Predictor",
+    "issues": "https://github.com/ManaZZZ/Villager-Trading-Predictor/issues"
   },
-  "license": "CC0-1.0",
+  "license": "MIT",
   "icon": "assets/villager-trading-predictor/icon.png",
   "environment": "client",
   "entrypoints": {

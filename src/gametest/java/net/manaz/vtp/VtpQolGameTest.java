@@ -45,9 +45,11 @@ public final class VtpQolGameTest implements FabricClientGameTest {
         if (button(screen, label).active) click(screen, label);
     }
     private static void choose(Minecraft mc, String enchantment) {
-        var price = input(ClientCompat.screen(mc), "Optional base emerald price (1–64)");
+        // The picker row is labelled with the current choice.
+        var labels = new HashSet<>(Set.of("Choose enchantment"));
+        TradeDataLoader.getTradeableEnchantments().forEach(e -> labels.add(e.value().description().getString()));
         var picker = ClientCompat.screen(mc).children().stream().filter(w -> w instanceof Button).map(w -> (Button) w)
-                .filter(w -> w.getX() == price.getX() && w.getY() == price.getY() - 48).findFirst().orElseThrow();
+                .filter(w -> labels.contains(w.getMessage().getString())).findFirst().orElseThrow();
         click(ClientCompat.screen(mc), picker.getMessage().getString());
         input(ClientCompat.screen(mc), "Search enchantments").setValue(enchantment);
         var list = ClientCompat.screen(mc).children().stream().filter(w -> w instanceof VtpList).map(w -> (VtpList) w).findFirst().orElseThrow();
@@ -57,8 +59,22 @@ public final class VtpQolGameTest implements FabricClientGameTest {
                 .findFirst().orElseThrow();
         check(list.size() == names.size(), "Picker search results differ for " + enchantment);
         list.offset(index);
-        ClientCompat.screen(mc).mouseClicked(new MouseButtonEvent(list.getX() + 12, list.getY() + 10 + 20 * (index - list.offset()),
+        ClientCompat.screen(mc).mouseClicked(new MouseButtonEvent(list.getX() + 12, list.getY() + 10 + list.rowHeight() * (index - list.offset()),
                 new MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT, 0)), false);
+    }
+
+    /** Resizing rebuilds the merchant screen's widgets up to 26.3 and keeps them in 26.4. */
+    private static void checkResize(Screen screen) {
+        int w = screen.width, h = screen.height;
+        for (int[] size : new int[][]{{w + 40, h + 20}, {w, h}}) {
+            screen.resize(size[0], size[1]);
+            var buttons = screen.children().stream().filter(e -> e instanceof VtpButton).map(e -> (VtpButton) e).toList();
+            check(buttons.size() == 1, buttons.size() + " calibration buttons after a resize");
+            check(buttons.getFirst().getMessage().getString().equals("Added"), "A resize forgot the recorded round");
+            check(buttons.getFirst().getX() == (size[0] - 132) / 2, "The button did not follow the resize: " + buttons.getFirst().getX());
+        }
+        check(java.util.Arrays.stream(MerchantScreen.class.getDeclaredMethods()).noneMatch(m -> m.getName().equals("containerTick")),
+                "VTP adds a method to MerchantScreen that another mod may add as well");
     }
 
     static void verifyRemote(Minecraft mc) throws ReflectiveOperationException {
@@ -73,6 +89,8 @@ public final class VtpQolGameTest implements FabricClientGameTest {
             tab(ClientCompat.screen(mc), "Settings");
             EditBox seed = input(ClientCompat.screen(mc), "World seed; required on multiplayer");
             check(seed.getValue().equals(String.valueOf(SEED)), "Seed was not restored into its field");
+            var wanted = new net.manaz.vtp.prediction.EnchantmentTarget(ResourceKey.create(Registries.ENCHANTMENT, Identifier.withDefaultNamespace("mending")), 1, 10);
+            net.manaz.vtp.render.VillagerHudRenderer.setTarget(wanted);
             seed.setValue("-9223372036854775808");
             check(SeedProvider.getSeed().orElseThrow() == Long.MIN_VALUE, "Pasted seed was not applied immediately");
             check(ServerSeedStore.getSeedForServer("qol-test.invalid:25565").orElseThrow() == Long.MIN_VALUE, "GUI seed did not persist per server");
@@ -82,6 +100,20 @@ public final class VtpQolGameTest implements FabricClientGameTest {
             seed.setValue("invalid");
             check(SeedProvider.getSeed().orElseThrow() == Long.MIN_VALUE && VtpPersistence.epoch() == epoch, "Invalid input changed the active seed");
             seed.setValue(String.valueOf(SEED));
+            check(SeedProvider.getSeed().orElseThrow() == SEED, "Replaced seed was not applied immediately");
+            seed.setValue(SEED + "5");
+            check(SeedProvider.getSeed().orElseThrow() == SEED, "A seed was applied while it was still being typed");
+            ClientCompat.setScreen(mc, null);
+            check(SeedProvider.getSeed().orElseThrow() == SEED * 10 + 5, "Closing settings lost a typed seed");
+            ClientCompat.setScreen(mc, new VtpSettingsScreen());
+            tab(ClientCompat.screen(mc), "Settings");
+            input(ClientCompat.screen(mc), "World seed; required on multiplayer").setValue(String.valueOf(SEED));
+            ClientCompat.setScreen(mc, null);
+            check(net.manaz.vtp.render.VillagerHudRenderer.getTargets().equals(List.of(wanted)), "Changing the seed lost the targets");
+            net.manaz.vtp.render.VillagerHudRenderer.clearTargets();
+            ClientCompat.setScreen(mc, new VtpSettingsScreen());
+            tab(ClientCompat.screen(mc), "Settings");
+            seed = input(ClientCompat.screen(mc), "World seed; required on multiplayer");
             var format = EditBox.class.getDeclaredMethod("applyFormat", String.class, int.class);
             format.setAccessible(true);
             var formatted = (FormattedCharSequence) format.invoke(seed, seed.getValue(), 0);
@@ -111,13 +143,12 @@ public final class VtpQolGameTest implements FabricClientGameTest {
             ClientCompat.setScreen(mc, new VtpSettingsScreen());
             tab(ClientCompat.screen(mc), "Calibrate");
             choose(mc, "efficiency");
-            click(ClientCompat.screen(mc), "Level: " + net.manaz.vtp.render.VillagerHudRenderer.fmtLvl(1));
-            click(ClientCompat.screen(mc), "Level: " + net.manaz.vtp.render.VillagerHudRenderer.fmtLvl(2));
+            click(ClientCompat.screen(mc), net.manaz.vtp.render.VillagerHudRenderer.fmtLvl(3));
             input(ClientCompat.screen(mc), "Optional base emerald price (1–64)").setValue("17");
             ClientCompat.setScreen(mc, null); // Leave to inspect the actual villager, then create a fresh settings screen.
             ClientCompat.setScreen(mc, new VtpSettingsScreen());
             check(button(ClientCompat.screen(mc), "Efficiency") != null, "Draft lost its enchantment");
-            check(button(ClientCompat.screen(mc), "Level: " + net.manaz.vtp.render.VillagerHudRenderer.fmtLvl(3)) != null, "Draft lost its level");
+            check(((VtpButton) button(ClientCompat.screen(mc), net.manaz.vtp.render.VillagerHudRenderer.fmtLvl(3))).isSelected(), "Draft lost its level");
             check(input(ClientCompat.screen(mc), "Optional base emerald price (1–64)").getValue().equals("17"), "Draft lost its price");
             ClientCompat.setScreen(mc, null);
             VillagerTracker.updateAndSelect(UUID.randomUUID(), data);
@@ -142,12 +173,15 @@ public final class VtpQolGameTest implements FabricClientGameTest {
                     check(offer.getCostA().getCount() != offer.getBaseCostA().getCount(), "Discount fixture has no discount");
                 }
                 VillagerTracker.update(uuid, data.withProfession(access.lookupOrThrow(Registries.VILLAGER_PROFESSION).getOrThrow(VillagerProfession.NONE)));
+                // A villager without a job opens nothing, so clicking one first must not cost the next villager's trades.
+                var jobless = data.withProfession(access.lookupOrThrow(Registries.VILLAGER_PROFESSION).getOrThrow(VillagerProfession.NONE));
+                VillagerTracker.beginMerchantInteraction(UUID.randomUUID(), jobless);
                 VillagerTracker.beginMerchantInteraction(uuid, data);
                 menu.setOffers(offers);
                 var packet = new ClientboundMerchantOffersPacket(menu.containerId, offers, 1, 0, true, true);
                 VillagerTracker.onMerchantOffers(packet);
                 ClientCompat.setScreen(mc, new MerchantScreen(menu, mc.player.getInventory(), Component.literal("Librarian")));
-                click(ClientCompat.screen(mc), "Add observation");
+                click(ClientCompat.screen(mc), "Add to calibration");
                 check(CalibrationListStore.size() == i + 1, "Merchant button did not append exactly one round");
                 check(OfferMatching.same(expected, CalibrationListStore.getAll().getLast().offers()), "Capture used discounted prices or changed offers");
                 long revision = VillagerTracker.observationRevision(uuid);
@@ -157,6 +191,8 @@ public final class VtpQolGameTest implements FabricClientGameTest {
                 VillagerTracker.onMerchantOffers(packet);
                 check(VillagerTracker.observationRevision(uuid) == revision, "Reopening unchanged offers created another round");
                 check(!CalibrationService.captureProblem(menu).isEmpty(), "Reopening allowed duplicate capture");
+                if (i == 0) check(button(ClientCompat.screen(mc), "Added") != null, "The button does not confirm a recorded round");
+                if (i == 0) checkResize(ClientCompat.screen(mc));
                 if (i == 0) check(!CalibrationListStore.feedback().equals("Sequence calibrated."), "Ambiguous no-book round was auto-confirmed");
             }
             check(discountedBook, "Sequence fixture did not include a discounted book");
@@ -173,13 +209,7 @@ public final class VtpQolGameTest implements FabricClientGameTest {
                 else {
                     var value = book.get();
                     choose(mc, value.enchantment().value().description().getString());
-                    String target = "Level: " + net.manaz.vtp.render.VillagerHudRenderer.fmtLvl(value.level());
-                    for (int step = 0; step < 5; step++) {
-                        var levelButton = ClientCompat.screen(mc).children().stream().filter(w -> w instanceof Button).map(w -> (Button) w)
-                                .filter(w -> w.getMessage().getString().startsWith("Level: ")).findFirst().orElseThrow();
-                        if (levelButton.getMessage().getString().equals(target)) break;
-                        click(ClientCompat.screen(mc), levelButton.getMessage().getString());
-                    }
+                    click(ClientCompat.screen(mc), net.manaz.vtp.render.VillagerHudRenderer.fmtLvl(value.level()));
                     input(ClientCompat.screen(mc), "Optional base emerald price (1–64)").setValue(String.valueOf(value.emeraldPrice()));
                     click(ClientCompat.screen(mc), "Add observation");
                 }
@@ -190,6 +220,8 @@ public final class VtpQolGameTest implements FabricClientGameTest {
             CalibrationListStore.clear();
             UUID mendingVillager = UUID.randomUUID();
             VillagerTracker.clearMerchantInteraction();
+            ClientCompat.setScreen(mc, new MerchantScreen(menu, mc.player.getInventory(), Component.literal("Wandering Trader")));
+            check(!GuiTestCompat.visible(button(ClientCompat.screen(mc), "Add to calibration")), "A merchant that is no villager can be calibrated");
             VillagerTracker.beginMerchantInteraction(mendingVillager, data);
             var mending = new ObservedOffer("minecraft:enchanted_book", 1, "minecraft:emerald", 12,
                     "minecraft:book", 1, List.of(new ObservedOffer.Book("minecraft:mending", 1)));
@@ -199,7 +231,7 @@ public final class VtpQolGameTest implements FabricClientGameTest {
             menu.setOffers(mendingOffers);
             VillagerTracker.onMerchantOffers(new ClientboundMerchantOffersPacket(menu.containerId, mendingOffers, 1, 0, true, true));
             ClientCompat.setScreen(mc, new MerchantScreen(menu, mc.player.getInventory(), Component.literal("Librarian")));
-            click(ClientCompat.screen(mc), "Add observation");
+            click(ClientCompat.screen(mc), "Add to calibration");
             var recorded = CalibrationListStore.getAll().getFirst();
             check(recorded.enchantment().identifier().getPath().equals("mending") && recorded.enchantmentLevel() == 1
                     && recorded.price() == 12, "Mending I for 12 emeralds was not captured correctly");
@@ -216,7 +248,7 @@ public final class VtpQolGameTest implements FabricClientGameTest {
             menu.setMerchantLevel(2); menu.setOffers(leveledOffers);
             VillagerTracker.onMerchantOffers(new ClientboundMerchantOffersPacket(menu.containerId, leveledOffers, 2, 10, true, true));
             ClientCompat.setScreen(mc, new MerchantScreen(menu, mc.player.getInventory(), Component.literal("Librarian")));
-            click(ClientCompat.screen(mc), "Add observation");
+            click(ClientCompat.screen(mc), "Add to calibration");
             check(CalibrationListStore.size() == 1 && CalibrationListStore.toSpecs().size() == 1
                     && OfferMatching.same(additional, CalibrationListStore.getAll().getFirst().offers()),
                     "Capture mixed tiers or split multiple books into separate rounds");
@@ -267,8 +299,10 @@ public final class VtpQolGameTest implements FabricClientGameTest {
                     ClientCompat.setScreen(mc, new MerchantScreen(menu, mc.player.getInventory(), Component.literal("Librarian")) {
                         @Override protected void init() {
                             super.init();
-                            new MerchantCalibrationControls(menu, leftPos + (imageWidth - 132) / 2,
-                                    Math.min(topPos + imageHeight + 4, height - 34), width, widget -> addRenderableWidget(widget));
+                            var controls = new MerchantCalibrationControls(menu);
+                            controls.position(leftPos + (imageWidth - 132) / 2, Math.min(topPos + imageHeight + 4, height - 34), width);
+                            controls.button().show(true);
+                            addRenderableWidget(controls.button());
                         }
                     });
                     checkLayout(ClientCompat.screen(mc), mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());

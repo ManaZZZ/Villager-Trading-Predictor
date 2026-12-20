@@ -8,12 +8,15 @@ import net.minecraft.world.entity.npc.villager.Villager;
 import java.util.Objects;
 import java.util.UUID;
 
+import static net.manaz.vtp.VtpText.tr;
+
 /** Presentation-only rules. Hiding the HUD never clears tracking, targets or predictions. */
 public final class HudVisibility {
     public enum Mode {
-        NEVER("Never hide"), TIME("After time"), RANGE("Out of range"), LOOKING("Looking only");
-        public final String label;
-        Mode(String label) { this.label = label; }
+        NEVER, TIME, RANGE, LOOKING;
+        /** Part of its translation keys. */
+        public String id() { return name().toLowerCase(java.util.Locale.ROOT); }
+        public String label() { return tr("hide." + id()); }
         public static Mode parse(String name) {
             for (Mode mode : values()) if (mode.name().equalsIgnoreCase(name)) return mode;
             return NEVER;

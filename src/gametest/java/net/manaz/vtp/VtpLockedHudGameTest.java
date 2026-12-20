@@ -17,7 +17,7 @@ final class VtpLockedHudGameTest {
     static void run(ClientGameTestContext context, IntConsumer configureVillager) {
         context.setScreen(() -> null);
         context.runOnClient(mc -> {
-            VillagerHudRenderer.setEnabled(true); VillagerHudRenderer.setShowLevels(true);
+            VillagerHudRenderer.setEnabled(true); VillagerHudRenderer.setShowLevels(true); VillagerHudRenderer.setAllTrades(false);
             HudVisibility.configure(HudVisibility.Mode.NEVER, 10, 16); HudSize.set(100);
             mc.getWindow().setWindowed(1280, 720); mc.options.guiScale().set(2); mc.resizeGui();
         });

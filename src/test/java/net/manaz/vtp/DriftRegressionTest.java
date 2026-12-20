@@ -36,4 +36,10 @@ class DriftRegressionTest {
         assertEquals("{\"round\":200}", Files.readString(file));
         try (var files = Files.list(dir)) { assertEquals(1, files.count()); }
     }
+    @Test void damagedFilesAreKept(@TempDir Path dir) throws Exception {
+        Path file = Files.writeString(dir.resolve("servers.json"), "{broken");
+        Path kept = StateFiles.setAside(file);
+        assertFalse(Files.exists(file));
+        assertEquals("{broken", Files.readString(kept));
+    }
 }

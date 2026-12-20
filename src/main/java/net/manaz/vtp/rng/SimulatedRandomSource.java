@@ -62,13 +62,18 @@ public class SimulatedRandomSource {
         return nextBits(53) * DOUBLE_UNIT;
     }
 
-    /** Returns value in [min, max] inclusive. */
-    public int nextIntBetweenInclusive(int min, int max) {
-        return nextInt(max - min + 1) + min;
-    }
-
     private long nextBits(int bits) {
         return rng.nextLong() >>> (64 - bits);
+    }
+
+    /** Lets vanilla code draw from this copied sequence, then continues after whatever it consumed. */
+    public <T> T withVanilla(java.util.function.Function<net.minecraft.util.RandomSource, T> draw) {
+        var random = new net.minecraft.world.level.levelgen.XoroshiroRandomSource(rng.getSeedLo(), rng.getSeedHi());
+        T result = draw.apply(random);
+        var state = (net.manaz.vtp.mixin.accessor.XoroshiroStateAccessor) (Object)
+                ((net.manaz.vtp.mixin.accessor.XoroshiroSourceAccessor) random).vtp$getGenerator();
+        rng.restore(state.vtp$getLo(), state.vtp$getHi());
+        return result;
     }
 
     public SimulatedXoroshiro128PlusPlus getInternalRng() {

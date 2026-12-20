@@ -58,7 +58,7 @@ final class VtpHudSizeGameTest {
             check(HudSize.percent() == 150, "HUD size did not survive save/reload");
             click(ClientCompat.screen(mc), "HUD settings");
             check(((VtpHudSettingsScreen) ClientCompat.screen(mc)).previewPercent() == 150, "Saved percentage not displayed");
-            click(ClientCompat.screen(mc), "100%"); click(ClientCompat.screen(mc), "Apply"); click(ClientCompat.screen(mc), "Done");
+            click(ClientCompat.screen(mc), "Reset size"); click(ClientCompat.screen(mc), "Apply"); click(ClientCompat.screen(mc), "Done");
             var view = HudView.current();
             check(view != null && VillagerHudRenderer.rowMarker(view.trades().getFirst()).equals(">"), "Current marker not compact");
             var pending = new HudView.Row("Current", "...", -1, false, true);

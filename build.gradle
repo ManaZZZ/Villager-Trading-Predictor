@@ -3,20 +3,23 @@ import groovy.json.JsonSlurper
 
 plugins {
     id 'base'
-    id 'net.fabricmc.fabric-loom' version '1.17.21' apply false
+    id 'net.fabricmc.fabric-loom' version '1.20.1' apply false
 }
 group = project.maven_group
 apply from: 'gradle/build-version.gradle'
 
 def targets = [
-    mc261: [game: '26.1.2', api: '0.145.4+26.1.2', family: '26.1', minApi: '0.145.1', compat: ['legacy', 'mc261']],
-    mc262: [game: '26.2', api: '0.154.2+26.2', family: '26.2', compat: ['legacy', 'mc262']],
-    mc263: [game: '26.3', api: '0.160.7+26.3', family: '26.3', compat: ['mc263']],
-    test2610: [game: '26.1', api: '0.145.1+26.1', family: '26.1', compat: ['legacy', 'mc261'], testOnly: true],
-    test2611: [game: '26.1.1', api: '0.145.4+26.1.1', family: '26.1', compat: ['legacy', 'mc261'], testOnly: true]
+    mc261: [game: '26.1.2', api: '0.145.4+26.1.2', family: '26.1', minApi: '0.145.1', compat: ['legacy', 'mc261', 'gui-legacy']],
+    mc262: [game: '26.2', api: '0.154.2+26.2', family: '26.2', compat: ['legacy', 'mc262', 'gui-legacy']],
+    mc263: [game: '26.3', api: '0.160.7+26.3', family: '26.3', compat: ['modern', 'mc263', 'gui-legacy']],
+    // Fabric API for 26.4 requires Loader 0.20+; the mod itself still accepts loader_version on older lines.
+    mc264: [game: '26.4.1', api: '0.170.0+26.4.1', family: '26.4', minApi: '0.169.3', loader: '0.20.1', compat: ['modern', 'mc264', 'gui-264']],
+    test2610: [game: '26.1', api: '0.145.1+26.1', family: '26.1', compat: ['legacy', 'mc261', 'gui-legacy'], testOnly: true],
+    test2611: [game: '26.1.1', api: '0.145.4+26.1.1', family: '26.1', compat: ['legacy', 'mc261', 'gui-legacy'], testOnly: true],
+    test2640: [game: '26.4', api: '0.169.3+26.4', family: '26.4', minApi: '0.169.3', loader: '0.20.1', compat: ['modern', 'mc264', 'gui-264'], testOnly: true]
 ]
 
-def implementationProjects = [project(':mc261'), project(':mc262'), project(':mc263')]
+def implementationProjects = [project(':mc261'), project(':mc262'), project(':mc263'), project(':mc264')]
 
 subprojects { child ->
     apply plugin: 'net.fabricmc.fabric-loom'
@@ -26,7 +29,7 @@ subprojects { child ->
     base.archivesName = 'VTP'
     dependencies {
         minecraft "com.mojang:minecraft:${target.game}"
-        implementation "net.fabricmc:fabric-loader:${rootProject.loader_version}"
+        implementation "net.fabricmc:fabric-loader:${target.loader ?: rootProject.loader_version}"
         implementation "net.fabricmc.fabric-api:fabric-api:${target.api}"
         testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
         testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.13.4'
@@ -48,12 +51,14 @@ subprojects { child ->
         test.java.setSrcDirs([rootProject.file('src/test/java')])
     }
     processResources {
-        inputs.property('version', project.version)
-        inputs.property('minecraftRange', "~${target.family}")
-        inputs.property('fabricApiRange', ">=${target.minApi ?: target.api.substring(0, target.api.indexOf('+'))}")
-        filesMatching('fabric.mod.json') { expand(version: project.version, minecraftRange: "~${target.family}", fabricApiRange: ">=${target.minApi ?: target.api.substring(0, target.api.indexOf('+'))}") }
+        // Read while configuring: a running task must not ask the project for anything.
+        def values = [version: project.version.toString(), minecraftRange: "~${target.family}".toString(),
+                      fabricApiRange: ">=${target.minApi ?: target.api.substring(0, target.api.indexOf('+'))}".toString()]
+        def modern = target.compat.contains('modern')
+        inputs.properties(values)
+        filesMatching('fabric.mod.json') { expand(values) }
         doLast {
-            if (target.family != '26.3') {
+            if (!modern) {
                 def config = new File(destinationDir, 'villager-trading-predictor.mixins.json')
                 def data = new JsonSlurper().parse(config)
                 data.client.remove('accessor.SequenceFunctionAccessor')
@@ -68,14 +73,17 @@ subprojects { child ->
         enableGameTests = false
         enableClientGameTests = true
         clearRunDirectory = false
+        // Local dedicated test servers need an accepted Minecraft EULA: https://aka.ms/MinecraftEULA
+        eula = true
     }
     sourceSets.gametest {
         java.setSrcDirs([rootProject.file('src/gametest/java')] + target.compat.collect { rootProject.file("src/compat/${it}/gametest/java") })
         resources.setSrcDirs([rootProject.file('src/gametest/resources')])
     }
     tasks.named('processGametestResources') {
-        inputs.property 'bundleVersion', rootProject.version
-        filesMatching('fabric.mod.json') { expand(bundleVersion: rootProject.version) }
+        def bundleVersion = rootProject.version.toString()
+        inputs.property 'bundleVersion', bundleVersion
+        filesMatching('fabric.mod.json') { expand(bundleVersion: bundleVersion) }
     }
     // Exercise the distributed universal JAR, excluding development implementations from the runtime.
     tasks.named('runClientGameTest') {
@@ -87,20 +95,27 @@ subprojects { child ->
     }
 }
 
+// The bundle presents itself with the same author, links and license as the implementations inside it.
+def modMetadata = new JsonSlurper().parse(file('src/main/resources/fabric.mod.json'))
+def bundleIcon = 'assets/villager-trading-predictor-universal/icon.png'
 def metadataDir = layout.buildDirectory.dir('generated/bundle')
 tasks.register('generateBundleMetadata') {
-    inputs.property 'version', project.version
+    def bundleVersion = project.version.toString(), minLoader = project.loader_version.toString()
+    def nestedJars = targets.values().findAll { !it.testOnly }.collect { [file: "META-INF/jars/vtp-${it.family}.jar".toString()] }
+    inputs.property 'version', bundleVersion
+    inputs.property 'loader', minLoader
+    inputs.file 'src/main/resources/fabric.mod.json'
     outputs.dir metadataDir
     doLast {
         def output = metadataDir.get().asFile
         output.mkdirs()
-        def data = [schemaVersion: 1, id: 'villager-trading-predictor-universal', version: project.version.toString(),
+        def data = [schemaVersion: 1, id: 'villager-trading-predictor-universal', version: bundleVersion,
             name: 'Villager Trading Predictor Universal', environment: 'client',
-            description: 'Villager Trading Predictor for Minecraft 26.1.x, 26.2 and 26.3.',
-            license: 'LicenseRef-Proprietary',
-            depends: [fabricloader: ">=${project.loader_version}", minecraft: ['~26.1', '~26.2', '~26.3'], java: '>=25',
-                      'villager-trading-predictor': "=${project.version}"],
-            jars: targets.values().findAll { !it.testOnly }.collect { [file: "META-INF/jars/vtp-${it.family}.jar"] }]
+            description: 'Villager Trading Predictor for Minecraft 26.1.x, 26.2, 26.3 and 26.4.x.',
+            authors: modMetadata.authors, contact: modMetadata.contact, license: modMetadata.license, icon: bundleIcon,
+            depends: [fabricloader: ">=${minLoader}".toString(), minecraft: ['~26.1', '~26.2', '~26.3', '~26.4'], java: '>=25',
+                      'villager-trading-predictor': "=${bundleVersion}".toString()],
+            jars: nestedJars]
         new File(output, 'fabric.mod.json').text = JsonOutput.prettyPrint(JsonOutput.toJson(data)) + System.lineSeparator()
     }
 }
@@ -108,12 +123,13 @@ tasks.register('universalJar', Jar) {
     dependsOn 'generateBundleMetadata', implementationProjects.collect { it.tasks.named('jar') }
     archiveBaseName = 'VTP'
     archiveVersion = project.version.toString()
-    archiveClassifier = 'mc26-universal'
+    archiveClassifier = 'fabric-mc26-universal'
     destinationDirectory = layout.buildDirectory.dir('libs')
     preserveFileTimestamps = false
     reproducibleFileOrder = true
     from(metadataDir)
     from('LICENSE')
+    from("src/main/resources/${modMetadata.icon}") { into bundleIcon.substring(0, bundleIcon.lastIndexOf('/')) }
     implementationProjects.each { child ->
         from(child.tasks.named('jar').flatMap { it.archiveFile }) {
             into 'META-INF/jars'
@@ -132,6 +148,8 @@ project(':test2611').tasks.named('runClientGameTest') { mustRunAfter project(':t
 project(':mc261').tasks.named('runClientGameTest') { mustRunAfter project(':test2611').tasks.named('runClientGameTest') }
 project(':mc262').tasks.named('runClientGameTest') { mustRunAfter project(':mc261').tasks.named('runClientGameTest') }
 project(':mc263').tasks.named('runClientGameTest') { mustRunAfter project(':mc262').tasks.named('runClientGameTest') }
+project(':test2640').tasks.named('runClientGameTest') { mustRunAfter project(':mc263').tasks.named('runClientGameTest') }
+project(':mc264').tasks.named('runClientGameTest') { mustRunAfter project(':test2640').tasks.named('runClientGameTest') }
 
 // Validate the exact distributable, including each bundled implementation's metadata.
 tasks.register('verifyBundle') {
@@ -142,8 +160,10 @@ tasks.register('verifyBundle') {
         def file = tasks.named('universalJar').get().archiveFile.get().asFile
         new java.util.zip.ZipFile(file).withCloseable { outer ->
             def metadata = new JsonSlurper().parse(outer.getInputStream(outer.getEntry('fabric.mod.json')))
-            assert metadata.jars.size() == 3
+            assert metadata.jars.size() == implementationProjects.size()
             assert !metadata.entrypoints && !metadata.mixins
+            assert metadata.license == 'MIT' && outer.getInputStream(outer.getEntry('LICENSE')).text.startsWith('MIT License')
+            assert metadata.version == rootProject.version.toString() && outer.getEntry(metadata.icon) != null
             metadata.jars.each { item ->
                 assert outer.getEntry(item.file) != null
                 def bytes = outer.getInputStream(outer.getEntry(item.file)).bytes
@@ -157,6 +177,8 @@ tasks.register('verifyBundle') {
                 assert contents.metadata.id == 'villager-trading-predictor'
                 assert contents.metadata.version.startsWith(rootProject.version.toString() + '+mc')
                 assert contents.metadata.entrypoints.client.size() == 1
+                ['authors', 'contact', 'license'].each { assert contents.metadata[it] == metadata[it] }
+                assert !contents.metadata.toString().contains('fabric-example-mod') : 'Template metadata in release JAR'
             }
         }
         logger.lifecycle('Verified universal artifact: ' + file)

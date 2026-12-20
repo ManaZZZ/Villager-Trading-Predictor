@@ -2,6 +2,7 @@ package net.manaz.vtp.mixin;
 
 import net.manaz.vtp.gui.VtpUi;
 import net.manaz.vtp.gui.MerchantCalibrationControls;
+import net.manaz.vtp.gui.MerchantScreenHost;
 import net.manaz.vtp.render.*;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -12,35 +13,32 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.MerchantMenu;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(MerchantScreen.class)
-public abstract class MerchantScreenMixin extends AbstractContainerScreen<MerchantMenu> {
+public abstract class MerchantScreenMixin extends AbstractContainerScreen<MerchantMenu> implements MerchantScreenHost {
     @Unique private MerchantCalibrationControls vtp$calibrationControls;
     protected MerchantScreenMixin(MerchantMenu menu, Inventory inventory, Component title) { super(menu, inventory, title); }
 
-    @Inject(method = "init", at = @At("RETURN"))
-    private void vtp$addObservationButton(CallbackInfo ci) {
-        vtp$calibrationControls = Minecraft.getInstance().getSingleplayerServer() == null
-                ? new MerchantCalibrationControls(menu, leftPos + (imageWidth - 132) / 2,
-                        Math.min(topPos + imageHeight + 4, height - 34), width, widget -> addRenderableWidget(widget))
-                : null;
+    @Override public void vtp$initControls() {
+        if (Minecraft.getInstance().getSingleplayerServer() != null) return;
+        if (vtp$calibrationControls == null) vtp$calibrationControls = new MerchantCalibrationControls(menu);
+        vtp$calibrationControls.position(vtp$controlsX(), vtp$controlsY(), width);
+        // A resize clears the widgets up to 26.3 and keeps them in 26.4.
+        if (!children().contains(vtp$calibrationControls.button())) addRenderableWidget(vtp$calibrationControls.button());
     }
+    @Unique private int vtp$controlsX() { return leftPos + (imageWidth - 132) / 2; }
+    @Unique private int vtp$controlsY() { return Math.min(topPos + imageHeight + 4, height - 34); }
 
-    @Override protected void containerTick() {
-        super.containerTick();
+    @Override public void vtp$tickControls() {
         if (vtp$calibrationControls != null) vtp$calibrationControls.tick();
     }
 
-    @Inject(method = "extractContents", at = @At("RETURN"))
-    private void vtp$renderPrediction(GuiGraphicsExtractor g, int mx, int my, float delta, CallbackInfo ci) {
+    @Override public void vtp$extractPrediction(GuiGraphicsExtractor g, int mx, int my) {
         if (vtp$calibrationControls != null) vtp$calibrationControls.extract(g, mx, my);
         if (!VillagerHudRenderer.isEnabled()) return;
         HudView view = HudView.current();
         if (view == null || !view.uuid().equals(VillagerTracker.getMenuVillagerUuid())
-                || VillagerHudRenderer.getTargets().isEmpty()) return;
+                || !view.tracking()) return;
         var font = Minecraft.getInstance().font;
         int room = leftPos - 12;
         if (room >= 144) {

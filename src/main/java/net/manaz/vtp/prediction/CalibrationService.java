@@ -5,9 +5,10 @@ import net.manaz.vtp.render.VillagerTracker;
 import net.manaz.vtp.seed.SeedProvider;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.npc.villager.VillagerData;
-import net.minecraft.world.entity.npc.villager.VillagerProfession;
 import net.minecraft.world.inventory.MerchantMenu;
 import java.util.*;
+
+import static net.manaz.vtp.VtpText.tr;
 
 /** One transaction shared by commands and GUI. A stale or unrelated confirmation is rejected. */
 public final class CalibrationService {
@@ -17,15 +18,15 @@ public final class CalibrationService {
     private CalibrationService() {}
     public static void clear() { binding = null; candidates = List.of(); }
     public static String problem(VillagerData data) {
-        if (Minecraft.getInstance().getSingleplayerServer() != null) return "Singleplayer uses live server state; calibration is unnecessary.";
-        if (!SeedProvider.hasSeed()) return "No seed set.";
+        if (Minecraft.getInstance().getSingleplayerServer() != null) return tr("calibrate.singleplayer");
+        if (!SeedProvider.hasSeed()) return tr("calibrate.no_seed");
         return PredictionEngine.compatibilityProblem(data.profession(), data.level());
     }
     public static List<Integer> search(UUID uuid, VillagerData data, List<PredictionEngine.CalibrationSpec> specs) {
         clear();
         if (uuid == null || !problem(data).isEmpty()) return List.of();
         binding = new Binding(VtpPersistence.epoch(), uuid, data, SeedProvider.getSeed().orElseThrow(), VillagerTracker.observationRevision(uuid));
-        candidates = PredictionEngine.findCalibrationSequence(binding.seed(), data.profession(), data.level(), specs);
+        candidates = PredictionEngine.findCalibrationSequence(binding.seed(), data, specs);
         return candidates;
     }
     public static boolean confirm(UUID uuid, VillagerData data, int round) {
@@ -41,17 +42,17 @@ public final class CalibrationService {
     public record CheckResult(boolean calibrated, List<Integer> matches, String message) {}
 
     public static CheckResult checkObservations(UUID uuid, VillagerData data) {
-        String problem = data == null || uuid == null ? "Look at a villager first." : problem(data);
+        String problem = data == null || uuid == null ? tr("calibrate.look") : problem(data);
         CheckResult result;
         if (!problem.isEmpty()) result = new CheckResult(false, List.of(), problem);
         else {
             var matches = search(uuid, data, CalibrationListStore.toSpecs());
             if (matches.size() == 1) {
                 boolean applied = confirm(uuid, data, matches.getFirst());
-                result = new CheckResult(applied, List.of(), applied ? "Sequence calibrated." : "Observation changed; search again.");
+                result = new CheckResult(applied, List.of(), applied ? tr("calibrate.done") : tr("calibrate.changed"));
             } else result = new CheckResult(false, matches, matches.isEmpty()
-                    ? "No match yet. Check the seed and consecutive rounds."
-                    : matches.size() + " possible matches. Add another reroll.");
+                    ? tr("calibrate.no_match")
+                    : tr("calibrate.matches", matches.size()) + " " + tr(data.level() == 1 ? "calibrate.another" : "calibrate.no_rerolls"));
         }
         CalibrationListStore.feedback(result.message());
         return result;
@@ -59,17 +60,21 @@ public final class CalibrationService {
 
     public static String captureProblem(MerchantMenu menu) {
         var mc = Minecraft.getInstance();
-        if (mc.player == null || mc.player.containerMenu != menu) return "Open this villager's trades first.";
+        if (mc.player == null || mc.player.containerMenu != menu) return tr("calibrate.open");
         UUID uuid = VillagerTracker.getMenuVillagerUuid();
         var data = VillagerTracker.getData(uuid).orElse(null);
-        if (uuid == null || data == null) return "Waiting for this villager's trades.";
-        if (!data.profession().is(VillagerProfession.LIBRARIAN)) return "Calibration is for librarians.";
+        if (uuid == null || data == null) return tr("calibrate.waiting");
         String problem = problem(data);
         if (!problem.isEmpty()) return problem;
+        if (PredictionEngine.alwaysOffersAll(data, data.level()))
+{
+            String profession = net.manaz.vtp.gui.VtpUi.profession(VillagerTracker.professionId(data.profession()));
+            return tr("calibrate.fixed", profession.toLowerCase(Locale.ROOT), profession);
+        }
         if (menu.getOffers().isEmpty() || VillagerTracker.getCalibrationOffers(uuid).isEmpty())
-            return "Open trades before leveling up to record this tier.";
-        if (CalibrationListStore.hasCapture(VillagerTracker.observationRevision(uuid))) return "This round is already recorded.";
-        if (CalibrationListStore.size() >= 100) return "Maximum 100 observations.";
+            return tr("calibrate.open_before");
+        if (CalibrationListStore.hasCapture(VillagerTracker.observationRevision(uuid))) return tr("calibrate.recorded");
+        if (CalibrationListStore.size() >= 100) return tr("calibrate.maximum");
         return "";
     }
 

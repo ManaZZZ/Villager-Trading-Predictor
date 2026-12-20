@@ -85,12 +85,6 @@ public final class CalibrationListStore {
         observations.clear();
     }
 
-    public static void replaceAll(List<Observation> newObs) {
-        ensureBinding(); feedback = ""; CalibrationService.clear();
-        observations.clear();
-        observations.addAll(newObs);
-    }
-
     public static List<PredictionEngine.CalibrationSpec> toSpecs() {
         if (!currentBinding().equals(binding)) return List.of();
         List<PredictionEngine.CalibrationSpec> specs = new ArrayList<>(observations.size());

@@ -1,13 +1,15 @@
 // Reserve one version per packaged universal JAR; non-packaging tasks do not consume numbers.
+// With -PreleaseBuild the version is mod_version itself, and only that JAR is also kept in releases/.
 def releasePrefix = project.mod_version.toString()
 def buildNumber = project.build_number.toInteger()
 if (buildNumber < 1) throw new GradleException('build_number must be a positive integer')
-def artifactName = { number -> "VTP-${releasePrefix}.${number}-mc26-universal.jar" }
-while (file("build/libs/${artifactName(buildNumber)}").exists()
-        || file("releases/${artifactName(buildNumber)}").exists()) {
+def releaseBuild = project.hasProperty('releaseBuild')
+def artifactName = { number -> releaseBuild ? "VTP-${releasePrefix}-fabric-mc26-universal.jar" : "VTP-${releasePrefix}.${number}-fabric-mc26-universal.jar" }
+while (!releaseBuild && (file("build/libs/${artifactName(buildNumber)}").exists()
+        || file("releases/${artifactName(buildNumber)}").exists())) {
     buildNumber++
 }
-project.version = "${releasePrefix}.${buildNumber}"
+project.version = releaseBuild ? releasePrefix : "${releasePrefix}.${buildNumber}"
 def retainedJar = file("releases/${artifactName(buildNumber)}")
 def releaseVersion = project.version.toString()
 def versionLock = file('.gradle/vtp-build-version.lock')
@@ -15,7 +17,7 @@ def propsFile = file('gradle.properties')
 
 tasks.withType(Jar).configureEach {
     if (name != 'universalJar') return
-    outputs.file(retainedJar)
+    if (releaseBuild) outputs.file(retainedJar)
     doFirst {
         versionLock.parentFile.mkdirs()
         new RandomAccessFile(versionLock, 'rw').withCloseable { handle ->
@@ -29,12 +31,17 @@ tasks.withType(Jar).configureEach {
                 if (archiveFile.get().asFile.exists() || retainedJar.exists()) {
                     throw new GradleException("Refusing to overwrite existing VTP version ${releaseVersion}")
                 }
+                if (releaseBuild) return
                 lines[index] = "build_number=${buildNumber + 1}"
                 propsFile.setText(lines.join(System.lineSeparator()) + System.lineSeparator(), 'UTF-8')
             }
         }
     }
     doLast {
+        if (!releaseBuild) {
+            logger.lifecycle("Built VTP ${releaseVersion}: ${archiveFile.get().asFile}")
+            return
+        }
         java.nio.file.Files.createDirectories(retainedJar.parentFile.toPath())
         // No REPLACE_EXISTING: retained releases are immutable even if a counter is reset.
         java.nio.file.Files.copy(archiveFile.get().asFile.toPath(), retainedJar.toPath())

@@ -1,567 +1,330 @@
 package net.manaz.vtp.command;
 
-import net.manaz.vtp.compat.ClientCompat;
-
+import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.LongArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
-
-import java.util.Arrays;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.manaz.vtp.VtpPersistence;
+import net.manaz.vtp.VtpText;
+import net.manaz.vtp.compat.ClientCompat;
 import net.manaz.vtp.gui.VtpSettingsScreen;
-import net.manaz.vtp.prediction.EnchantmentTarget;
-import net.manaz.vtp.prediction.PredictionEngine;
+import net.manaz.vtp.gui.VtpUi;
+import net.manaz.vtp.prediction.*;
+import net.manaz.vtp.render.HudView;
 import net.manaz.vtp.render.VillagerHudRenderer;
 import net.manaz.vtp.render.VillagerTracker;
 import net.manaz.vtp.seed.SeedProvider;
+import net.manaz.vtp.seed.ServerWorlds;
 import net.manaz.vtp.trade.TradeDataLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.npc.villager.VillagerData;
 import net.minecraft.world.item.enchantment.Enchantment;
+import java.util.*;
+
+import static net.manaz.vtp.VtpText.tr;
 
 public class VtpCommand {
-
-    /** Single-word enchantment suggestions (used by /vtp target). */
-    private static final SuggestionProvider<FabricClientCommandSource> ENCHANTMENT_SUGGESTIONS = (ctx, builder) -> {
-        String remaining = builder.getRemaining().toLowerCase();
-        for (Holder<Enchantment> holder : TradeDataLoader.getTradeableEnchantments()) {
-            holder.unwrapKey().ifPresent(key -> {
-                String name = key.identifier().getPath();
-                if (name.startsWith(remaining) || remaining.isEmpty()) {
-                    builder.suggest(name);
-                }
-            });
-        }
-        return builder.buildFuture();
-    };
-
-    /**
-     * Multi-enchantment suggestions for the greedy calibrate argument.
-     * Accepts ';' (preferred) or ',' as the separator between specs so chat
-     * autocomplete can complete each enchantment cleanly without swallowing
-     * a following comma.
-     */
-    private static final SuggestionProvider<FabricClientCommandSource> MULTI_ENCHANT_SUGGESTIONS = (ctx, builder) -> {
-        String remaining = builder.getRemaining();
-        int lastSep = Math.max(remaining.lastIndexOf(';'), remaining.lastIndexOf(','));
-        String currentPart = (lastSep >= 0 ? remaining.substring(lastSep + 1) : remaining).stripLeading();
-        String currentLower = currentPart.toLowerCase();
-        String keepPrefix = lastSep >= 0 ? remaining.substring(0, lastSep + 1) + " " : "";
-
-        for (Holder<Enchantment> holder : TradeDataLoader.getTradeableEnchantments()) {
-            holder.unwrapKey().ifPresent(key -> {
-                String name = key.identifier().getPath();
-                if (name.startsWith(currentLower) || currentLower.isEmpty()) {
-                    builder.suggest(keepPrefix + name);
-                }
-            });
-        }
-        return builder.buildFuture();
-    };
-
-    /** Suggests 1-based indices for /vtp target remove, with enchantment name/level as tooltip text. */
-    private static final SuggestionProvider<FabricClientCommandSource> TARGET_INDEX_SUGGESTIONS = (ctx, builder) -> {
-        java.util.List<EnchantmentTarget> tgts = VillagerHudRenderer.getTargets();
-        for (int i = 0; i < tgts.size(); i++) {
-            builder.suggest(i + 1);
-        }
-        return builder.buildFuture();
-    };
-
-    public static void register() {
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
-            dispatcher.register(ClientCommands.literal("vtp")
-                    // /vtp  (no args) → open settings GUI
-                    .executes(ctx -> {
-                        Minecraft mc = Minecraft.getInstance();
-                        mc.execute(() -> ClientCompat.setScreen(mc, new VtpSettingsScreen()));
-                        return 1;
-                    })
-                    // /vtp seed [value]
-                    .then(ClientCommands.literal("seed")
-                            .then(ClientCommands.argument("value", LongArgumentType.longArg())
-                                    .executes(ctx -> {
-                                        long seed = LongArgumentType.getLong(ctx, "value");
-                                        VtpPersistence.changeSeed(seed);
-                                        ctx.getSource().sendFeedback(
-                                                Component.literal("[VTP] Seed set to: " + seed));
-                                        return 1;
-                                    })
-                            )
-                            .executes(ctx -> {
-                                var seedOpt = SeedProvider.getSeed();
-                                if (seedOpt.isPresent()) {
-                                    ctx.getSource().sendFeedback(
-                                            Component.literal("[VTP] Current seed: " + seedOpt.getAsLong()));
-                                } else {
-                                    ctx.getSource().sendFeedback(
-                                            Component.literal("[VTP] No seed available. Use /vtp seed <value> to set one."));
-                                }
-                                return 1;
-                            })
-                    )
-                    // /vtp target [<enchantment> [level [maxprice]]] | clear
-                    .then(ClientCommands.literal("target")
-                            .then(ClientCommands.literal("clear")
-                                    .executes(ctx -> {
-                                        VillagerHudRenderer.clearTargets();
-                                        VtpPersistence.saveCurrentWorldState();
-                                        ctx.getSource().sendFeedback(
-                                                Component.literal("[VTP] All targets cleared."));
-                                        return 1;
-                                    })
-                            )
-                            .then(ClientCommands.literal("remove")
-                                    .then(ClientCommands.argument("index", IntegerArgumentType.integer(1))
-                                            .suggests(TARGET_INDEX_SUGGESTIONS)
-                                            .executes(ctx -> {
-                                                int idx = IntegerArgumentType.getInteger(ctx, "index");
-                                                java.util.List<EnchantmentTarget> tgts = VillagerHudRenderer.getTargets();
-                                                if (idx < 1 || idx > tgts.size()) {
-                                                    ctx.getSource().sendFeedback(Component.literal(
-                                                            "[VTP] No target at index " + idx
-                                                            + " (active: " + tgts.size() + ")."));
-                                                    return 0;
-                                                }
-                                                EnchantmentTarget removed = tgts.get(idx - 1);
-                                                VillagerHudRenderer.removeTarget(idx - 1);
-                                                VtpPersistence.saveCurrentWorldState();
-                                                ctx.getSource().sendFeedback(Component.literal(
-                                                        "[VTP] Removed target: "
-                                                        + removed.enchantmentKey().identifier().getPath()
-                                                        + " " + removed.minLevel()));
-                                                return 1;
-                                            })
-                                    )
-                            )
-                            .then(ClientCommands.argument("enchantment", StringArgumentType.word())
-                                    .suggests(ENCHANTMENT_SUGGESTIONS)
-                                    .then(ClientCommands.argument("level", IntegerArgumentType.integer(1, 10))
-                                            .then(ClientCommands.argument("maxprice", IntegerArgumentType.integer(1))
-                                                    .executes(ctx -> {
-                                                        String enchName = StringArgumentType.getString(ctx, "enchantment");
-                                                        int level = IntegerArgumentType.getInteger(ctx, "level");
-                                                        int maxPrice = IntegerArgumentType.getInteger(ctx, "maxprice");
-                                                        return addTarget(ctx.getSource(), enchName, level, maxPrice);
-                                                    })
-                                            )
-                                            .executes(ctx -> {
-                                                String enchName = StringArgumentType.getString(ctx, "enchantment");
-                                                int level = IntegerArgumentType.getInteger(ctx, "level");
-                                                return addTarget(ctx.getSource(), enchName, level, -1);
-                                            })
-                                    )
-                                    .executes(ctx -> {
-                                        String enchName = StringArgumentType.getString(ctx, "enchantment");
-                                        return addTarget(ctx.getSource(), enchName, 1, -1);
-                                    })
-                            )
-                            .executes(ctx -> {
-                                java.util.List<EnchantmentTarget> tgts = VillagerHudRenderer.getTargets();
-                                if (tgts.isEmpty()) {
-                                    ctx.getSource().sendFeedback(
-                                            Component.literal("[VTP] No targets set. Use /vtp target <enchantment> [level]"));
-                                } else {
-                                    StringBuilder sb = new StringBuilder("[VTP] Active targets:");
-                                    for (int i = 0; i < tgts.size(); i++) {
-                                        EnchantmentTarget t = tgts.get(i);
-                                        sb.append("\n  ").append(i + 1).append(". ")
-                                          .append(t.enchantmentKey().identifier().getPath())
-                                          .append(' ').append(t.minLevel());
-                                        if (t.maxPrice() >= 0) sb.append(" (max ").append(t.maxPrice()).append(" em)");
-                                    }
-                                    ctx.getSource().sendFeedback(Component.literal(sb.toString()));
-                                }
-                                return 1;
-                            })
-                    )
-                    // /vtp toggle
-                    .then(ClientCommands.literal("toggle")
-                            .executes(ctx -> {
-                                boolean newState = !VillagerHudRenderer.isEnabled();
-                                VillagerHudRenderer.setEnabled(newState);
-                                VtpPersistence.saveGlobalSettings();
-                                ctx.getSource().sendFeedback(
-                                        Component.literal("[VTP] Overlay " + (newState ? "enabled" : "disabled")));
-                                return 1;
-                            })
-                    )
-                    // /vtp maxrerolls <count>
-                    .then(ClientCommands.literal("maxrerolls")
-                            .then(ClientCommands.argument("count", IntegerArgumentType.integer(1, 10000))
-                                    .executes(ctx -> {
-                                        int count = IntegerArgumentType.getInteger(ctx, "count");
-                                        PredictionEngine.setMaxRerolls(count);
-                                        VtpPersistence.saveGlobalSettings();
-                                        ctx.getSource().sendFeedback(
-                                                Component.literal("[VTP] Max rerolls set to: " + count));
-                                        return 1;
-                                    })
-                            )
-                            .executes(ctx -> {
-                                ctx.getSource().sendFeedback(
-                                        Component.literal("[VTP] Max rerolls: " + PredictionEngine.getMaxRerolls()));
-                                return 1;
-                            })
-                    )
-                    // /vtp configure <villagerlevel> <enchantment> <enchantlevel> <price>
-                    .then(ClientCommands.literal("configure")
-                            // /vtp configure clear [villagerlevel]
-                            .then(ClientCommands.literal("clear")
-                                    .then(ClientCommands.argument("villagerlevel", IntegerArgumentType.integer(1, 5))
-                                            .executes(ctx -> {
-                                                int lvl = IntegerArgumentType.getInteger(ctx, "villagerlevel");
-                                                return configureClear(ctx.getSource(), lvl);
-                                            })
-                                    )
-                                    .executes(ctx -> configureClear(ctx.getSource(), -1))
-                            )
-                            // /vtp configure <villagerlevel> clear | <enchantment> <enchantlevel> <price>
-                            .then(ClientCommands.argument("villagerlevel", IntegerArgumentType.integer(1, 5))
-                                    .then(ClientCommands.literal("clear")
-                                            .executes(ctx -> {
-                                                int lvl = IntegerArgumentType.getInteger(ctx, "villagerlevel");
-                                                return configureClear(ctx.getSource(), lvl);
-                                            })
-                                    )
-                                    .then(ClientCommands.argument("enchantment", StringArgumentType.word())
-                                            .suggests(ENCHANTMENT_SUGGESTIONS)
-                                            .then(ClientCommands.argument("enchantlevel", IntegerArgumentType.integer(1, 10))
-                                                    .then(ClientCommands.argument("price", IntegerArgumentType.integer(1, 64))
-                                                            .executes(ctx -> {
-                                                                int vLvl    = IntegerArgumentType.getInteger(ctx, "villagerlevel");
-                                                                String ench = StringArgumentType.getString(ctx, "enchantment");
-                                                                int eLvl    = IntegerArgumentType.getInteger(ctx, "enchantlevel");
-                                                                int price   = IntegerArgumentType.getInteger(ctx, "price");
-                                                                return configureLevel(ctx.getSource(), vLvl, ench, eLvl, price);
-                                                            })
-                                                    )
-                                            )
-                                    )
-                            )
-                            // /vtp configure  →  show current saved offers for looked-at villager
-                            .executes(ctx -> {
-                                Entity crosshair = Minecraft.getInstance().crosshairPickEntity;
-                                if (!(crosshair instanceof Villager villager)) {
-                                    ctx.getSource().sendFeedback(Component.literal(
-                                            "[VTP] Look at a villager first."));
-                                    return 0;
-                                }
-                                java.util.UUID uuid = villager.getUUID();
-                                StringBuilder sb = new StringBuilder("[VTP] Saved offers for this villager:");
-                                for (int lvl = 1; lvl <= 5; lvl++) {
-                                    java.util.List<VillagerTracker.OfferData> saved =
-                                            VillagerTracker.getSavedLevelOffers(uuid, lvl);
-                                    sb.append("\n  Lv.").append(lvl).append(": ");
-                                    if (saved.isEmpty()) {
-                                        sb.append("(not recorded)");
-                                    } else {
-                                        for (VillagerTracker.OfferData od : saved) {
-                                            String name = od.enchantmentKey()
-                                                    .substring(od.enchantmentKey().lastIndexOf(':') + 1)
-                                                    .replace("_", " ");
-                                            sb.append(name).append(' ').append(od.enchantmentLevel())
-                                              .append("  (").append(od.additionalCost()).append(" em)");
-                                        }
-                                    }
-                                }
-                                ctx.getSource().sendFeedback(Component.literal(sb.toString()));
-                                return 1;
-                            })
-                    )
-                    // /vtp calibrate fire_aspect 2; knockback 2; mending   (';' or ',' both accepted)
-                    // /vtp calibrate confirm <round>
-                    // /vtp calibrate reset
-                    .then(ClientCommands.literal("calibrate")
-                            .then(ClientCommands.literal("reset")
-                                    .executes(ctx -> {
-                                        VillagerTracker.resetCalibration();
-                                        ctx.getSource().sendFeedback(
-                                                Component.literal("[VTP] Calibration cleared. Multiplayer position is now unverified."));
-                                        return 1;
-                                    })
-                            )
-                            .then(ClientCommands.literal("confirm")
-                                    .then(ClientCommands.argument("round", IntegerArgumentType.integer(0, PredictionEngine.MAX_ROUND))
-                                            .executes(ctx -> {
-                                                int round = IntegerArgumentType.getInteger(ctx, "round");
-                                                return confirmCalibrate(ctx.getSource(), round);
-                                            })
-                                    )
-                            )
-                            // Greedy string: "fire_aspect 2; knockback 2; mending"  (',' also accepted)
-                            .then(ClientCommands.argument("enchantments", StringArgumentType.greedyString())
-                                    .suggests(MULTI_ENCHANT_SUGGESTIONS)
-                                    .executes(ctx -> {
-                                        String spec = StringArgumentType.getString(ctx, "enchantments");
-                                        return runCalibrate(ctx.getSource(), spec);
-                                    })
-                            )
-                            .executes(ctx -> {
-                                var offsets = PredictionEngine.getAllOffsets();
-                                String msg = offsets.isEmpty()
-                                        ? "[VTP] No calibrations set. Usage: /vtp calibrate <ench> [lvl]; <ench> [lvl]; ... — look at your villager first."
-                                        : "[VTP] Calibrated offsets: " + offsets.size() + " trade set(s). Use 'reset' to clear all.";
-                                ctx.getSource().sendFeedback(Component.literal(msg));
-                                return 1;
-                            })
-                    )
-                    .then(ClientCommands.literal("confirm")
-                            .then(ClientCommands.argument("round", IntegerArgumentType.integer(0, PredictionEngine.MAX_ROUND))
-                                    .executes(ctx -> confirmCalibrate(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "round")))))
-                    // /vtp help
-                    .then(ClientCommands.literal("help")
-                            .executes(ctx -> {
-                                ctx.getSource().sendFeedback(Component.literal(
-                                        "[VTP] Commands:"
-                                        + "\n  /vtp                                  Open settings GUI"
-                                        + "\n  /vtp help                             Show this help"
-                                        + "\n  /vtp status                           Show current state"
-                                        + "\n  /vtp seed [value]                     Get or set world seed"
-                                        + "\n  /vtp toggle                           Toggle HUD overlay"
-                                        + "\n  /vtp maxrerolls <count>               Set max search limit"
-                                        + "\n  /vtp target [<ench> [lvl] [price]]    List or add targets"
-                                        + "\n  /vtp target remove <index>            Remove target by index"
-                                        + "\n  /vtp target clear                     Clear all targets"
-                                        + "\n  /vtp configure [<lvl> <ench> <l> <p>] View or set saved offers"
-                                        + "\n  /vtp configure [<lvl>] clear          Clear saved offers"
-                                        + "\n  /vtp calibrate <ench> [lvl]; ...      Auto-find RNG offset"
-                                        + "\n  /vtp calibrate confirm <round>        Apply specific match"
-                                        + "\n  /vtp calibrate reset                  Clear all offsets"));
-                                return 1;
-                            })
-                    )
-                    .then(ClientCommands.literal("debug")
-                            .then(ClientCommands.argument("enabled", com.mojang.brigadier.arguments.BoolArgumentType.bool())
-                                    .executes(ctx -> {
-                                        boolean enabled = com.mojang.brigadier.arguments.BoolArgumentType.getBool(ctx, "enabled");
-                                        VillagerTracker.setDebug(enabled);
-                                        ctx.getSource().sendFeedback(Component.literal("[VTP] Observation logging " + (enabled ? "enabled" : "disabled")));
-                                        return 1;
-                                    })))
-                    // /vtp status
-                    .then(ClientCommands.literal("status")
-                            .executes(ctx -> {
-                                var seedOpt = SeedProvider.getSeed();
-                                java.util.List<EnchantmentTarget> tgts = VillagerHudRenderer.getTargets();
-                                var offsets = PredictionEngine.getAllOffsets();
-
-                                StringBuilder sb = new StringBuilder("[VTP] Status:");
-                                sb.append("\n  Seed: ").append(seedOpt.isPresent() ? seedOpt.getAsLong() : "(none)");
-                                sb.append("\n  Overlay: ").append(VillagerHudRenderer.isEnabled() ? "on" : "off");
-                                sb.append("\n  Max rerolls: ").append(PredictionEngine.getMaxRerolls());
-                                sb.append("\n  Calibrated sequences: ").append(offsets.size());
-                                VillagerTracker.getLastVillagerData().ifPresent(data -> {
-                                    var uuid = VillagerTracker.getLastVillagerUuid();
-                                    sb.append("\n  Villager: ").append(uuid);
-                                    sb.append("\n  Tracking: ").append(VillagerTracker.status(uuid, data));
-                                    sb.append("\n  Estimated next round (multiplayer): ")
-                                            .append(VillagerTracker.getNextRoundForLevel(data.profession(), data.level()));
-                                });
-                                if (tgts.isEmpty()) {
-                                    sb.append("\n  Targets: (none)");
-                                } else {
-                                    sb.append("\n  Targets:");
-                                    for (int i = 0; i < tgts.size(); i++) {
-                                        EnchantmentTarget t = tgts.get(i);
-                                        sb.append("\n    ").append(i + 1).append(". ")
-                                          .append(t.enchantmentKey().identifier().getPath())
-                                          .append(' ').append(t.minLevel());
-                                        if (t.maxPrice() >= 0) sb.append(" (max ").append(t.maxPrice()).append(" em)");
-                                    }
-                                }
-                                ctx.getSource().sendFeedback(Component.literal(sb.toString()));
-                                return 1;
-                            })
-                    )
-            );
+    /** Vanilla enchantments go without their namespace, as they can be typed that way. */
+    private static void suggestEnchantments(SuggestionsBuilder builder, String before, String typed) {
+        String start = typed.toLowerCase(Locale.ROOT);
+        for (Holder<Enchantment> holder : TradeDataLoader.getTradeableEnchantments()) holder.unwrapKey().ifPresent(key -> {
+            Identifier id = key.identifier();
+            String name = id.getNamespace().equals("minecraft") ? id.getPath() : id.toString();
+            if (name.startsWith(start) || id.getPath().startsWith(start)) builder.suggest(before + name);
         });
     }
+    private static final SuggestionProvider<FabricClientCommandSource> ENCHANTMENTS = (ctx, builder) -> {
+        suggestEnchantments(builder, "", builder.getRemaining());
+        return builder.buildFuture();
+    };
+    /** For several rounds separated by ';' or ',': completes the last one and keeps what is before it. */
+    private static final SuggestionProvider<FabricClientCommandSource> ROUNDS = (ctx, builder) -> {
+        String typed = builder.getRemaining();
+        int separator = Math.max(typed.lastIndexOf(';'), typed.lastIndexOf(','));
+        suggestEnchantments(builder, separator >= 0 ? typed.substring(0, separator + 1) + " " : "", typed.substring(separator + 1).stripLeading());
+        return builder.buildFuture();
+    };
+    private static final SuggestionProvider<FabricClientCommandSource> TARGETS = (ctx, builder) -> {
+        for (int i = 1; i <= VillagerHudRenderer.getTargets().size(); i++) builder.suggest(i);
+        return builder.buildFuture();
+    };
+    private static final SuggestionProvider<FabricClientCommandSource> WORLDS = (ctx, builder) -> {
+        String start = builder.getRemainingLowerCase();
+        ServerWorlds.names().stream().filter(name -> name.toLowerCase(Locale.ROOT).startsWith(start)).forEach(builder::suggest);
+        return builder.buildFuture();
+    };
 
+    private static int say(FabricClientCommandSource source, String key, Object... args) {
+        source.sendFeedback(VtpText.chat(key, args));
+        return 1;
+    }
+    private static int fail(FabricClientCommandSource source, String key, Object... args) {
+        source.sendError(VtpText.chat(key, args));
+        return 0;
+    }
+    private static String text(com.mojang.brigadier.context.CommandContext<FabricClientCommandSource> ctx, String name) { return ctx.getArgument(name, String.class); }
+    private static int number(com.mojang.brigadier.context.CommandContext<FabricClientCommandSource> ctx, String name) { return IntegerArgumentType.getInteger(ctx, name); }
+
+    public static void register() {
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> dispatcher.register(ClientCommands.literal("vtp")
+                .executes(ctx -> {
+                    Minecraft mc = Minecraft.getInstance();
+                    mc.execute(() -> ClientCompat.setScreen(mc, new VtpSettingsScreen()));
+                    return 1;
+                })
+                // /vtp seed [value]
+                .then(ClientCommands.literal("seed")
+                        .then(ClientCommands.argument("value", LongArgumentType.longArg())
+                                .executes(ctx -> setSeed(ctx.getSource(), LongArgumentType.getLong(ctx, "value"))))
+                        .executes(ctx -> {
+                            var seed = SeedProvider.getSeed();
+                            return seed.isEmpty() ? say(ctx.getSource(), "command.seed.none")
+                                    : SeedProvider.isSeedVisible() ? say(ctx.getSource(), "command.seed.current", String.valueOf(seed.getAsLong()))
+                                    : say(ctx.getSource(), "command.seed.hidden");
+                        }))
+                // /vtp world [use <name> | main | remove <name>]
+                .then(ClientCommands.literal("world")
+                        .then(ClientCommands.literal("use").then(ClientCommands.argument("name", NameArgument.rest()).suggests(WORLDS)
+                                .executes(ctx -> useWorld(ctx.getSource(), text(ctx, "name")))))
+                        .then(ClientCommands.literal("main").executes(ctx -> useWorld(ctx.getSource(), "")))
+                        .then(ClientCommands.literal("remove").then(ClientCommands.argument("name", NameArgument.rest()).suggests(WORLDS)
+                                .executes(ctx -> removeWorld(ctx.getSource(), text(ctx, "name")))))
+                        .executes(ctx -> listWorlds(ctx.getSource())))
+                // /vtp target [<enchantment> [level [maxPrice]] | remove <index> | clear]
+                .then(ClientCommands.literal("target")
+                        .then(ClientCommands.literal("clear").executes(ctx -> {
+                            VillagerHudRenderer.clearTargets();
+                            VtpPersistence.saveCurrentWorldState();
+                            return say(ctx.getSource(), "command.target.cleared");
+                        }))
+                        .then(ClientCommands.literal("remove").then(ClientCommands.argument("index", IntegerArgumentType.integer(1)).suggests(TARGETS)
+                                .executes(ctx -> removeTarget(ctx.getSource(), number(ctx, "index")))))
+                        .then(ClientCommands.argument("enchantment", NameArgument.word("clear", "remove")).suggests(ENCHANTMENTS)
+                                .then(ClientCommands.argument("level", IntegerArgumentType.integer(1, 255))
+                                        .then(ClientCommands.argument("maxPrice", IntegerArgumentType.integer(1))
+                                                .executes(ctx -> addTarget(ctx.getSource(), text(ctx, "enchantment"), number(ctx, "level"), number(ctx, "maxPrice"))))
+                                        .executes(ctx -> addTarget(ctx.getSource(), text(ctx, "enchantment"), number(ctx, "level"), -1)))
+                                .executes(ctx -> addTarget(ctx.getSource(), text(ctx, "enchantment"), HIGHEST, -1)))
+                        .executes(ctx -> {
+                            if (VillagerHudRenderer.getTargets().isEmpty()) return say(ctx.getSource(), "command.target.none");
+                            ctx.getSource().sendFeedback(VtpText.chatLine(tr("command.target.list") + targets("\n  ")));
+                            return 1;
+                        }))
+                .then(ClientCommands.literal("toggle").executes(ctx -> {
+                    VillagerHudRenderer.setEnabled(!VillagerHudRenderer.isEnabled());
+                    VtpPersistence.saveGlobalSettings();
+                    return say(ctx.getSource(), VillagerHudRenderer.isEnabled() ? "command.overlay.on" : "command.overlay.off");
+                }))
+                .then(ClientCommands.literal("maxrerolls")
+                        .then(ClientCommands.argument("count", IntegerArgumentType.integer(1, 10000)).executes(ctx -> {
+                            PredictionEngine.setMaxRerolls(number(ctx, "count"));
+                            VtpPersistence.saveGlobalSettings();
+                            return say(ctx.getSource(), "command.maxrerolls.set", PredictionEngine.getMaxRerolls());
+                        }))
+                        .executes(ctx -> say(ctx.getSource(), "command.maxrerolls", PredictionEngine.getMaxRerolls())))
+                // /vtp calibrate fire_aspect 2; knockback 2; mending | confirm <round> | reset
+                .then(ClientCommands.literal("calibrate")
+                        .then(ClientCommands.literal("reset").executes(ctx -> {
+                            VillagerTracker.resetCalibration();
+                            return say(ctx.getSource(), "command.calibrate.reset");
+                        }))
+                        .then(ClientCommands.literal("confirm").then(ClientCommands.argument("round", IntegerArgumentType.integer(0, PredictionEngine.MAX_ROUND))
+                                .executes(ctx -> confirmCalibrate(ctx.getSource(), number(ctx, "round")))))
+                        .then(ClientCommands.argument("enchantments", NameArgument.rest("reset", "confirm")).suggests(ROUNDS)
+                                .executes(ctx -> runCalibrate(ctx.getSource(), text(ctx, "enchantments"))))
+                        .executes(ctx -> {
+                            int offsets = PredictionEngine.getAllOffsets().size();
+                            return offsets == 0 ? say(ctx.getSource(), "command.calibrate.none") : say(ctx.getSource(), "command.calibrate.count", offsets);
+                        }))
+                .then(ClientCommands.literal("help").executes(ctx -> help(ctx.getSource())))
+                .then(ClientCommands.literal("debug").then(ClientCommands.argument("enabled", BoolArgumentType.bool()).executes(ctx -> {
+                    boolean enabled = BoolArgumentType.getBool(ctx, "enabled");
+                    VillagerTracker.setDebug(enabled);
+                    return say(ctx.getSource(), enabled ? "command.debug.on" : "command.debug.off");
+                })))
+                .then(ClientCommands.literal("status").executes(ctx -> status(ctx.getSource())))));
+    }
+
+    private static int help(FabricClientCommandSource source) {
+        StringBuilder text = new StringBuilder(tr("help.title"));
+        // Only the explanations are translated; the commands are the same in every language.
+        // /vtp debug is left out: it is for bug reports.
+        String[][] lines = {{"", "open"}, {" help", "help"}, {" status", "status"}, {" seed [value]", "seed"},
+                {" world", "world"}, {" world use <name>", "world_use"}, {" world main", "world_main"}, {" world remove <name>", "world_remove"},
+                {" toggle", "toggle"}, {" maxrerolls <count>", "maxrerolls"},
+                {" target [<enchantment> [level] [maxPrice]]", "target"}, {" target remove <index>", "target_remove"}, {" target clear", "target_clear"},
+                {" calibrate <enchantment> [level] [basePrice]; ...", "calibrate"}, {" calibrate none", "calibrate_none"},
+                {" calibrate confirm <round>", "calibrate_confirm"}, {" calibrate reset", "calibrate_reset"}};
+        for (String[] line : lines) text.append("\n  /vtp").append(line[0]).append(" – ").append(tr("help." + line[1]));
+        source.sendFeedback(VtpText.chatLine(text.toString()));
+        return 1;
+    }
+    private static int status(FabricClientCommandSource source) {
+        var seed = SeedProvider.getSeed();
+        StringBuilder text = new StringBuilder(tr("status.title"));
+        text.append("\n  ").append(tr("status.seed", seed.isEmpty() ? tr("status.none")
+                : SeedProvider.isSeedVisible() ? String.valueOf(seed.getAsLong()) : tr("status.hidden")));
+        if (ServerWorlds.available()) text.append("\n  ").append(tr("status.world", worldName(ServerWorlds.selected())));
+        text.append("\n  ").append(tr(VillagerHudRenderer.isEnabled() ? "status.overlay_on" : "status.overlay_off"));
+        text.append("\n  ").append(tr("command.maxrerolls", PredictionEngine.getMaxRerolls()));
+        text.append("\n  ").append(tr("status.calibrated", PredictionEngine.getAllOffsets().size()));
+        VillagerTracker.getLastVillagerData().ifPresent(data -> {
+            var uuid = VillagerTracker.getLastVillagerUuid();
+            text.append("\n  ").append(tr("status.villager", String.valueOf(uuid)));
+            text.append("\n  ").append(tr("status.tracking", VillagerTracker.status(uuid, data)));
+            text.append("\n  ").append(tr("status.next", String.valueOf(VillagerTracker.getNextRoundForLevel(data.profession(), data.level()))));
+        });
+        text.append("\n  ").append(VillagerHudRenderer.getTargets().isEmpty() ? tr("status.targets_none") : tr("status.targets") + targets("\n    "));
+        source.sendFeedback(VtpText.chatLine(text.toString()));
+        return 1;
+    }
+
+    private static int setSeed(FabricClientCommandSource source, long seed) {
+        if (Minecraft.getInstance().getSingleplayerServer() != null) return fail(source, "command.seed.singleplayer");
+        VtpPersistence.changeSeed(seed);
+        // The game logs chat, so a hidden seed is not repeated here.
+        return SeedProvider.isSeedVisible() ? say(source, "command.seed.set_to", String.valueOf(seed)) : say(source, "command.seed.set");
+    }
+
+    // ── Worlds of one server ─────────────────────────────────────────────────
+
+    private static String worldName(String world) { return world.isEmpty() ? tr("worlds.main") : world; }
+    private static int useWorld(FabricClientCommandSource source, String name) {
+        if (!ServerWorlds.available()) return fail(source, "command.world.unavailable");
+        VtpPersistence.changeWorld(name);
+        String world = worldName(ServerWorlds.selected());
+        return SeedProvider.hasSeed() ? say(source, "command.world.use", world) : say(source, "command.world.use_no_seed", world);
+    }
+    private static int removeWorld(FabricClientCommandSource source, String name) {
+        if (!ServerWorlds.available()) return fail(source, "command.world.unavailable");
+        String world = ServerWorlds.find(name).orElse(null);
+        if (world == null) return fail(source, "command.world.unknown", name);
+        if (world.equals(ServerWorlds.selected())) return fail(source, "command.world.in_use", world);
+        ServerWorlds.remove(world);
+        return say(source, "command.world.removed", world);
+    }
+    private static int listWorlds(FabricClientCommandSource source) {
+        if (!ServerWorlds.available()) return fail(source, "command.world.unavailable");
+        StringBuilder text = new StringBuilder(tr("command.world.list"));
+        List<String> worlds = new ArrayList<>(ServerWorlds.names());
+        worlds.addFirst("");
+        for (String world : worlds) text.append(world.equals(ServerWorlds.selected()) ? "\n  > " : "\n  - ").append(worldName(world));
+        source.sendFeedback(VtpText.chatLine(text.append("\n  ").append(tr("command.world.hint")).toString()));
+        return 1;
+    }
+
+    // ── Targets ──────────────────────────────────────────────────────────────
+
+    private static String describe(TradeTarget target) {
+        return switch (target) {
+            case EnchantmentTarget book -> book.maxPrice() < 0 ? book.label() : tr("command.target.max", book.label(), book.maxPrice());
+            case ItemTarget item -> tr("command.target.trade", item.label(), VtpUi.profession(item.profession()), HudView.numeral(item.tier()));
+        };
+    }
+    private static String targets(String separator) {
+        StringBuilder text = new StringBuilder();
+        var targets = VillagerHudRenderer.getTargets();
+        for (int i = 0; i < targets.size(); i++) text.append(separator).append(i + 1).append(". ").append(describe(targets.get(i)));
+        return text.toString();
+    }
+    private static int removeTarget(FabricClientCommandSource source, int index) {
+        var targets = VillagerHudRenderer.getTargets();
+        if (index > targets.size()) return fail(source, "command.target.missing", index, targets.size());
+        VillagerHudRenderer.removeTarget(index - 1);
+        VtpPersistence.saveCurrentWorldState();
+        return say(source, "command.target.removed", describe(targets.get(index - 1)));
+    }
+    private static final int HIGHEST = 0;
+    /** Adds an enchantment that librarians sell at this level, or tells the player why there is none. */
+    private static int addTarget(FabricClientCommandSource source, String name, int level, int maxPrice) {
+        String id = (name.contains(":") ? name : "minecraft:" + name).toLowerCase(Locale.ROOT);
+        Holder<Enchantment> found = TradeDataLoader.getTradeableEnchantments().stream()
+                .filter(holder -> holder.unwrapKey().filter(key -> key.identifier().toString().equals(id)).isPresent()).findFirst().orElse(null);
+        if (found == null) return fail(source, "command.not_sold", name);
+        int min = found.value().getMinLevel(), max = found.value().getMaxLevel();
+        if (level == HIGHEST) level = max;
+        if (level < min || level > max) {
+            String label = found.value().description().getString();
+            return min == max ? fail(source, "command.only_level", label, max) : fail(source, "command.only_levels", label, min, max);
+        }
+        var target = new EnchantmentTarget(found.unwrapKey().orElseThrow(), level, maxPrice);
+        VillagerHudRenderer.addTarget(target);
+        VtpPersistence.saveCurrentWorldState();
+        return say(source, "command.target.added", describe(target));
+    }
+
+    // ── Calibration ──────────────────────────────────────────────────────────
+
+    /** The villager the player points at, or null after saying so. */
+    private static Villager villager(FabricClientCommandSource source, String hint) {
+        if (Minecraft.getInstance().crosshairPickEntity instanceof Villager villager) return villager;
+        fail(source, hint);
+        return null;
+    }
     /**
-     * Parses a comma-separated list of "enchantment [level]" specs into an ordered
-     * sequence. Each spec represents one consecutive reroll round.
-     * Examples: "fire_aspect 2, knockback 2, mending" or "mending 1"
-     * Spaces within enchantment names are converted to underscores.
-     * Level is optional (defaults to 1).
+     * Consecutive rounds such as "fire_aspect 2; knockback 2 17; mending": a name, its level (1 without one) and
+     * the base price. Commas separate rounds as well, and the words of a name may be separated by spaces.
      */
-    private static java.util.List<PredictionEngine.CalibrationSpec> parseEnchantSpecs(String input) {
-        java.util.List<PredictionEngine.CalibrationSpec> result = new java.util.ArrayList<>();
+    private static List<PredictionEngine.CalibrationSpec> parseRounds(String input) {
+        List<PredictionEngine.CalibrationSpec> result = new ArrayList<>();
         for (String part : input.split("[;,]")) {
-            part = part.trim().toLowerCase(java.util.Locale.ROOT);
+            part = part.trim().toLowerCase(Locale.ROOT);
             if (part.isEmpty()) continue;
             if (part.equals("none") || part.equals("no_trade")) {
                 result.add(PredictionEngine.CalibrationSpec.missing()); continue;
             }
             String[] tokens = part.split("\\s+");
+            String number = "[0-9]{1,4}";
             int nameEnd = tokens.length, level = 1, price = -1;
-            if (nameEnd > 2 && tokens[nameEnd - 1].matches("[0-9]+") && tokens[nameEnd - 2].matches("[0-9]+"))
+            if (nameEnd > 2 && tokens[nameEnd - 1].matches(number) && tokens[nameEnd - 2].matches(number))
                 price = Integer.parseInt(tokens[--nameEnd]);
-            if (nameEnd > 1 && tokens[nameEnd - 1].matches("[0-9]+")) level = Integer.parseInt(tokens[--nameEnd]);
+            if (nameEnd > 1 && tokens[nameEnd - 1].matches(number)) level = Integer.parseInt(tokens[--nameEnd]);
             String name = String.join("_", Arrays.copyOf(tokens, nameEnd));
-            Identifier id = Identifier.parse(name.contains(":") ? name : "minecraft:" + name);
-            var key = ResourceKey.create(Registries.ENCHANTMENT, id);
-            var enchantment = Minecraft.getInstance().level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
-                    .getOptional(key).orElseThrow(() -> new IllegalArgumentException("Unknown enchantment " + name));
+            Identifier id = Identifier.tryParse(name.contains(":") ? name : "minecraft:" + name);
+            var key = id == null ? null : ResourceKey.create(Registries.ENCHANTMENT, id);
+            var enchantment = key == null ? null : Minecraft.getInstance().level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT).getOptional(key).orElse(null);
+            if (enchantment == null) throw new IllegalArgumentException(tr("command.calibrate.unknown", name));
             if (level < enchantment.getMinLevel() || level > enchantment.getMaxLevel())
-                throw new IllegalArgumentException("Invalid level for " + name);
-            if (price != -1 && (price < 1 || price > 64)) throw new IllegalArgumentException("Base price must be 1–64");
+                throw new IllegalArgumentException(tr("command.calibrate.level", name));
+            if (price != -1 && (price < 1 || price > 64)) throw new IllegalArgumentException(tr("command.calibrate.price"));
             result.add(PredictionEngine.CalibrationSpec.of(key, level, price));
         }
-        if (result.size() > 100) throw new IllegalArgumentException("At most 100 observations");
+        if (result.size() > 100) throw new IllegalArgumentException(tr("calibrate.maximum"));
         return result;
     }
-
-    private static int runCalibrate(FabricClientCommandSource source, String spec) {
-        Entity crosshair = Minecraft.getInstance().crosshairPickEntity;
-        if (!(crosshair instanceof Villager villager)) {
-            source.sendFeedback(Component.literal("[VTP] Look at a villager first, then run /vtp calibrate."));
-            return 0;
-        }
-        var seedOpt = SeedProvider.getSeed();
-        if (seedOpt.isEmpty()) {
-            source.sendFeedback(Component.literal("[VTP] No seed set. Use /vtp seed <value> first."));
-            return 0;
-        }
-
-        java.util.List<PredictionEngine.CalibrationSpec> specs;
-        try { specs = parseEnchantSpecs(spec); }
-        catch (IllegalArgumentException e) {
-            source.sendFeedback(Component.literal("[VTP] Invalid observation: " + e.getMessage()));
-            return 0;
-        }
-        if (specs.isEmpty()) {
-            source.sendFeedback(Component.literal("[VTP] No valid enchantments parsed. Example: fire_aspect 2; knockback 2; mending"));
-            return 0;
-        }
+    private static int runCalibrate(FabricClientCommandSource source, String input) {
+        Villager villager = villager(source, "command.calibrate.look");
+        if (villager == null) return 0;
+        if (!SeedProvider.hasSeed()) return fail(source, "command.seed.none");
+        List<PredictionEngine.CalibrationSpec> specs;
+        try { specs = parseRounds(input); }
+        catch (IllegalArgumentException e) { return fail(source, "command.calibrate.invalid", e.getMessage()); }
+        if (specs.isEmpty()) return fail(source, "command.calibrate.empty");
 
         VillagerData data = villager.getVillagerData();
-        String problem = net.manaz.vtp.prediction.CalibrationService.problem(data);
-        if (!problem.isEmpty()) { source.sendFeedback(Component.literal("[VTP] " + problem)); return 0; }
-        java.util.List<Integer> matches = net.manaz.vtp.prediction.CalibrationService.search(
-                villager.getUUID(), data, specs);
-
-        if (matches.isEmpty()) {
-            String hint = specs.size() == 1
-                    ? "[VTP] No round found with that enchantment within "
-                    : "[VTP] No matching sequence of " + specs.size() + " consecutive rerolls found within ";
-            source.sendFeedback(Component.literal(
-                    hint + PredictionEngine.getMaxRerolls()
-                    + " rounds. Check your seed, order, and enchantment names."));
-            return 0;
-        }
-
-        if (matches.size() == 1) {
-            applyAndConfirm(source, villager, data, matches.get(0));
-            return 1;
-        }
-
-        StringBuilder sb = new StringBuilder("[VTP] Current round matches at: ");
-        for (int i = 0; i < matches.size(); i++) {
-            if (i > 0) sb.append(", ");
-            sb.append(matches.get(i));
-        }
-        sb.append(". Add more rerolls to the sequence or use /vtp calibrate confirm <round>.");
-        source.sendFeedback(Component.literal(sb.toString()));
-        return 1;
+        String problem = CalibrationService.problem(data);
+        if (!problem.isEmpty()) { source.sendError(VtpText.chatLine(problem)); return 0; }
+        var matches = CalibrationService.search(villager.getUUID(), data, specs);
+        if (matches.isEmpty()) return specs.size() == 1 ? fail(source, "command.calibrate.no_round", PredictionEngine.getMaxRerolls())
+                : fail(source, "command.calibrate.no_rounds", specs.size(), PredictionEngine.getMaxRerolls());
+        if (matches.size() == 1) return apply(source, villager, matches.getFirst());
+        return say(source, "command.calibrate.matches", String.join(", ", matches.stream().map(String::valueOf).toList()));
     }
-
     private static int confirmCalibrate(FabricClientCommandSource source, int round) {
-        Entity crosshair = Minecraft.getInstance().crosshairPickEntity;
-        if (!(crosshair instanceof Villager villager)) {
-            source.sendFeedback(Component.literal("[VTP] Look at the same villager, then confirm."));
-            return 0;
-        }
-        applyAndConfirm(source, villager, villager.getVillagerData(), round);
-        return 1;
+        Villager villager = villager(source, "command.calibrate.same");
+        return villager == null ? 0 : apply(source, villager, round);
     }
-
-    private static void applyAndConfirm(FabricClientCommandSource source,
-                                         Villager villager, VillagerData data, int round) {
-        if (!net.manaz.vtp.prediction.CalibrationService.confirm(villager.getUUID(), data, round)) {
-            source.sendFeedback(Component.literal("[VTP] This is not a current match for this villager. Run calibration again."));
-            return;
-        }
-        source.sendFeedback(Component.literal("[VTP] Calibrated current round " + round + "."));
-    }
-
-    private static int configureLevel(FabricClientCommandSource source,
-                                       int villagerLevel, String enchName,
-                                       int enchLevel, int price) {
-        Entity crosshair = Minecraft.getInstance().crosshairPickEntity;
-        if (!(crosshair instanceof Villager villager)) {
-            source.sendFeedback(Component.literal("[VTP] Look at a villager first."));
-            return 0;
-        }
-        Identifier id = enchName.contains(":")
-                ? Identifier.parse(enchName)
-                : Identifier.fromNamespaceAndPath("minecraft", enchName);
-        String enchKey = id.toString();
-
-        VillagerTracker.OfferData offer = new VillagerTracker.OfferData(enchKey, enchLevel, price);
-        boolean ok = VillagerTracker.setLevelOffer(villager.getUUID(), villagerLevel, offer);
-        if (!ok) {
-            source.sendFeedback(Component.literal(
-                    "[VTP] Villager not tracked yet — look at it for a moment first."));
-            return 0;
-        }
-        var seedOpt = SeedProvider.getSeed();
-        if (seedOpt.isPresent()) {
-            VtpPersistence.save(seedOpt.getAsLong());
-        }
-        source.sendFeedback(Component.literal(
-                "[VTP] Lv." + villagerLevel + " set to: "
-                + enchName.replace("_", " ") + " " + enchLevel
-                + "  (" + price + " em)"));
-        return 1;
-    }
-
-    private static int configureClear(FabricClientCommandSource source, int villagerLevel) {
-        Entity crosshair = Minecraft.getInstance().crosshairPickEntity;
-        if (!(crosshair instanceof Villager villager)) {
-            source.sendFeedback(Component.literal("[VTP] Look at a villager first."));
-            return 0;
-        }
-        boolean ok = VillagerTracker.clearLevelOffer(villager.getUUID(), villagerLevel);
-        if (!ok) {
-            source.sendFeedback(Component.literal(
-                    "[VTP] Villager not tracked yet — look at it for a moment first."));
-            return 0;
-        }
-        var seedOpt = SeedProvider.getSeed();
-        if (seedOpt.isPresent()) {
-            VtpPersistence.save(seedOpt.getAsLong());
-        }
-        String levelStr = villagerLevel == -1 ? "all levels" : "Lv." + villagerLevel;
-        source.sendFeedback(Component.literal(
-                "[VTP] Cleared saved offers for " + levelStr + ". Simulation will be used."));
-        return 1;
-    }
-
-    private static int addTarget(FabricClientCommandSource source, String enchName, int level, int maxPrice) {
-        Identifier id = enchName.contains(":")
-                ? Identifier.parse(enchName)
-                : Identifier.fromNamespaceAndPath("minecraft", enchName);
-
-        ResourceKey<Enchantment> enchKey = ResourceKey.create(Registries.ENCHANTMENT, id);
-        EnchantmentTarget target = new EnchantmentTarget(enchKey, level, maxPrice);
-        VillagerHudRenderer.addTarget(target);
-        VtpPersistence.saveCurrentWorldState();
-
-        String msg = "[VTP] Target added: " + enchName.replace("_", " ") + " " + level;
-        if (maxPrice >= 0) msg += " (max " + maxPrice + " emeralds)";
-        source.sendFeedback(Component.literal(msg));
-        return 1;
+    private static int apply(FabricClientCommandSource source, Villager villager, int round) {
+        return CalibrationService.confirm(villager.getUUID(), villager.getVillagerData(), round)
+                ? say(source, "command.calibrate.done", String.valueOf(round)) : fail(source, "command.calibrate.stale");
     }
 }

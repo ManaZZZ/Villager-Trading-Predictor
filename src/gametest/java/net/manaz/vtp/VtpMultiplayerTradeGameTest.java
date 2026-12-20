@@ -43,6 +43,9 @@ public final class VtpMultiplayerTradeGameTest implements FabricClientGameTest {
         }
     }
 
+    private static final List<String> OTHERS = List.of("armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher",
+            "leatherworker", "mason", "shepherd", "toolsmith", "weaponsmith");
+
     private static void verifyRemoteRegistries(Minecraft mc) throws ReflectiveOperationException {
         var server = mc.getSingleplayerServer();
         var collector = new RegistryDataCollector();
@@ -52,6 +55,17 @@ public final class VtpMultiplayerTradeGameTest implements FabricClientGameTest {
         var remote = collector.collectGameRegistries(ResourceProvider.EMPTY, RegistryAccess.EMPTY, false);
         check(remote.lookup(Registries.TRADE_SET).isEmpty() && remote.lookup(Registries.VILLAGER_TRADE).isEmpty(),
                 "Remote login unexpectedly includes server-only trade registries");
+
+        // The server's own definitions can only be read while it is visible.
+        var reference = new HashMap<String, List<List<ObservedOffer>>>();
+        for (String id : OTHERS) for (String biome : List.of("plains", "swamp")) for (int level = 1; level <= 5; level++) {
+            var set = VtpAllTradesGameTest.set(server, id, level);
+            var refused = TradeSimulator.refused(set, "minecraft:" + biome, tag -> true);
+            var rng = RandomSequenceSimulator.createForSequence(SEED, set.randomSequence().orElseThrow().toString());
+            var rounds = new ArrayList<List<ObservedOffer>>();
+            for (int round = 0; round < 100; round++) rounds.add(TradeSimulator.fingerprint(TradeSimulator.simulateTradeRound(set, rng, refused)));
+            reference.put(id + " " + level + " " + biome, rounds);
+        }
 
         // Restore both fields before returning control to the game's next tick.
         var serverField = Minecraft.class.getDeclaredField("singleplayerServer");
@@ -91,6 +105,18 @@ public final class VtpMultiplayerTradeGameTest implements FabricClientGameTest {
                             "Remote forecast differs: " + key + " round=" + round);
                 }
                 if (level == 1) noviceRounds = expected;
+            }
+
+            // Other professions too, whose enchantments, dyes, potions and biomes come from synced data and the game's own files.
+            for (String id : OTHERS) for (String biome : List.of("plains", "swamp")) {
+                var other = remote.lookupOrThrow(Registries.VILLAGER_PROFESSION).getOrThrow(ResourceKey.create(Registries.VILLAGER_PROFESSION, Identifier.withDefaultNamespace(id)));
+                var type = remote.lookupOrThrow(Registries.VILLAGER_TYPE).getOrThrow(ResourceKey.create(Registries.VILLAGER_TYPE, Identifier.withDefaultNamespace(biome)));
+                for (int level = 1; level <= 5; level++) {
+                    String name = id + " " + level + " " + biome, problem = PredictionEngine.compatibilityProblem(other, level);
+                    check(problem.isEmpty(), "Remote " + name + " rejected: " + problem);
+                    var actual = PredictionEngine.getUpcomingRounds(SEED, new VillagerData(type, other, level), level, 0, 100).stream().map(TradeSimulator::fingerprint).toList();
+                    check(actual.equals(reference.get(name)), "Remote forecast differs: " + name);
+                }
             }
 
             var data = new VillagerData(remote.lookupOrThrow(Registries.VILLAGER_TYPE).getOrThrow(VillagerType.PLAINS), profession, 1);

@@ -22,7 +22,8 @@ public class SeedProvider {
     public static void setManualSeed(long seed) {
         manualSeed = OptionalLong.of(seed);
         seedLogged = false;
-        VillagerTradingPredictor.LOGGER.info("Manual seed set to: {}", seed);
+        // Logs get shared, so they never contain a seed.
+        VillagerTradingPredictor.LOGGER.info("Manual seed set");
     }
 
     public static void clearManualSeed() {
@@ -44,7 +45,7 @@ public class SeedProvider {
         if (server != null) {
             long seed = server.overworld().getSeed();
             if (!seedLogged) {
-                VillagerTradingPredictor.LOGGER.info("Auto-detected world seed: {}", seed);
+                VillagerTradingPredictor.LOGGER.info("Auto-detected world seed");
                 seedLogged = true;
             }
             return OptionalLong.of(seed);

@@ -23,6 +23,42 @@ final class VtpCustomizationGameTest {
         return screen.children().stream().filter(e -> e instanceof EditBox).map(e -> (EditBox) e)
                 .filter(e -> e.getMessage().getString().equals(label)).findFirst().orElseThrow();
     }
+    private static void rightClick(Screen screen, AbstractWidget widget) {
+        var info = new MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_RIGHT, 0);
+        var at = new MouseButtonEvent(widget.getX() + widget.getWidth() / 2.0, widget.getY() + 8, info);
+        screen.mouseClicked(at, false); screen.mouseReleased(at);
+    }
+    /** Right click empties fields and steps settings back, and does nothing anywhere else. */
+    private static void testRightClick(net.minecraft.client.Minecraft mc) {
+        int rerolls = net.manaz.vtp.prediction.PredictionEngine.getMaxRerolls();
+        var screen = ClientCompat.screen(mc);
+        var seed = input(screen, "World seed; required on multiplayer");
+        String value = seed.getValue();
+        rightClick(screen, seed);
+        check(!value.isEmpty() && seed.getValue().equals(value), "Right click emptied a locked field");
+        boolean roman = VillagerHudRenderer.isRomanNumerals();
+        for (int i = 0; i < 2; i++) {
+            rightClick(screen, button(screen, VillagerHudRenderer.isRomanNumerals() ? "Levels: I–V" : "Levels: 123"));
+            check(VillagerHudRenderer.isRomanNumerals() == (i == 0) != roman, "Right click did not step the numerals back");
+        }
+        rightClick(screen, button(screen, "Custom color"));
+        rightClick(screen, button(screen, "HUD settings"));
+        check(ClientCompat.screen(mc) == screen && input(screen, "Hex color") != null && button(screen, "HUD settings") != null, "Right click opened another page");
+        int accent = VtpAccent.color();
+        rightClick(screen, input(screen, "Hex color"));
+        check(input(screen, "Hex color").getValue().isEmpty() && VtpAccent.color() == accent, "Right click did not just empty the hex field");
+        click(screen, "HUD settings");
+        rightClick(ClientCompat.screen(mc), button(ClientCompat.screen(mc), "HUD: ON"));
+        rightClick(ClientCompat.screen(mc), button(ClientCompat.screen(mc), "HUD: OFF"));
+        button(ClientCompat.screen(mc), "HUD: ON");
+        click(ClientCompat.screen(mc), "Cancel");
+        var limit = input(ClientCompat.screen(mc), "Maximum rerolls to search (1–10000)");
+        rightClick(ClientCompat.screen(mc), limit);
+        check(limit.getValue().isEmpty() && limit.isFocused(), "Right click did not empty the search limit");
+        click(ClientCompat.screen(mc), "Done");
+        check(ClientCompat.screen(mc) == null && net.manaz.vtp.prediction.PredictionEngine.getMaxRerolls() == 500, "An empty search limit is not the default");
+        net.manaz.vtp.prediction.PredictionEngine.setMaxRerolls(rerolls);
+    }
     static void checkDialogs(ClientGameTestContext context, int scale) {
         context.runOnClient(mc -> {
             var screen = ClientCompat.screen(mc);
@@ -30,39 +66,56 @@ final class VtpCustomizationGameTest {
                     .noneMatch(e -> e.getMessage().getString().equals("Accent color...")
                             || e.getMessage().getString().equals("HUD size...") || e.getMessage().getString().equals("HUD visibility...")),
                     "Separate appearance buttons remain");
-            check(input(screen, "Hex color") != null, "Inline color picker is missing");
+            check(input(screen, "Hex color") != null, "Accent color is missing from Settings");
+            check(screen.children().stream().noneMatch(e -> e instanceof EditBox b && b.getMessage().getString().equals("Red")),
+                    "Full color picker is open by default");
+            checkLayout(screen, mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());
+            int column = button(screen, "HUD settings").getX() + VtpButton.ROW_INSET, columnWidth = button(screen, "HUD settings").getWidth() - 2 * VtpButton.ROW_INSET;
+            click(screen, "Custom color");
+            check(ClientCompat.screen(mc) == screen, "Color picker left the Settings tab");
+            checkLayout(screen, mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());
             var plane = screen.children().stream().filter(e -> e instanceof AbstractWidget).map(e -> (AbstractWidget) e)
                     .filter(e -> e.getMessage().getString().equals("Saturation and brightness")).findFirst().orElseThrow();
             check(plane.getWidth() == plane.getHeight(), "Color area is not square");
             var hue = widget(screen, "Hue");
             check(hue.getX() == plane.getX() && hue.getWidth() == plane.getWidth()
                     && hue.getY() == plane.getY() + plane.getHeight() + 4, "Hue strip is not aligned below the square");
-            check(plane.getY() == button(screen, "HUD settings").getY()
-                    && plane.getX() == button(screen, "Targets").getX(), "Color picker is not aligned with the settings");
+            check(plane.getX() == column, "Color picker is not aligned with the settings");
             var reset = button(screen, "Reset");
-            check(reset.getX() + reset.getWidth() == button(screen, "HUD settings").getX() - 8,
-                    "Picker does not fill the settings column");
+            check(reset.getX() + reset.getWidth() == column + columnWidth, "Picker does not fill the settings column");
             for (String channel : new String[]{"Red", "Green", "Blue"}) input(screen, channel);
+            click(screen, "Close color picker");
             click(screen, "HUD settings");
             var toggle = button(ClientCompat.screen(mc), "HUD: ON");
-            int panelTop = toggle.getY() - 28;
-            check(Math.abs(2 * panelTop + 228 - mc.getWindow().getGuiScaledHeight()) <= 1, "HUD settings isn't vertically centered");
+            int guiWidth = mc.getWindow().getGuiScaledWidth(), guiHeight = mc.getWindow().getGuiScaledHeight();
+            check(slider(ClientCompat.screen(mc)).getY() - VtpUi.HEADER
+                    >= VillagerHudRenderer.previewTargetBottom(guiWidth, guiHeight, 100, true), "HUD settings covers the target panel");
+            check(toggle.getX() + toggle.getWidth() - VtpButton.ROW_INSET + VtpUi.PAD
+                    <= HudSize.layout(guiWidth, guiHeight, 1, 100).right(), "HUD settings covers the trade panels");
             checkLayout(ClientCompat.screen(mc), mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());
             for (var mode : HudVisibility.Mode.values()) {
-                click(ClientCompat.screen(mc), mode.label);
-                check(input(ClientCompat.screen(mc), "Timeout seconds").active == (mode == HudVisibility.Mode.TIME), "Timeout field gating");
-                check(input(ClientCompat.screen(mc), "Range blocks").active == (mode == HudVisibility.Mode.RANGE), "Range field gating");
+                click(ClientCompat.screen(mc), mode.label());
+                for (String field : new String[]{"Timeout seconds", "Range blocks"}) {
+                    boolean used = mode == (field.startsWith("Timeout") ? HudVisibility.Mode.TIME : HudVisibility.Mode.RANGE);
+                    var box = input(ClientCompat.screen(mc), field);
+                    check(box.active == used && GuiTestCompat.visible(box) == used, field + " field gating");
+                }
+                checkLayout(ClientCompat.screen(mc), mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());
             }
         });
-        context.waitTicks(2);
+        context.waitTicks(12);
         if (scale == 2) context.takeScreenshot("combined-hud-settings");
         context.runOnClient(mc -> click(ClientCompat.screen(mc), "Cancel"));
         if (scale == 2) {
-            context.runOnClient(mc -> setReferenceColor(ClientCompat.screen(mc)));
-            context.waitTicks(2);
+            context.runOnClient(mc -> { click(ClientCompat.screen(mc), "Custom color"); setReferenceColor(ClientCompat.screen(mc)); });
+            context.waitTicks(12);
             context.takeScreenshot("paint-style-color-picker");
-            context.runOnClient(mc -> click(ClientCompat.screen(mc), "Reset"));
+            context.runOnClient(mc -> { click(ClientCompat.screen(mc), "Reset"); click(ClientCompat.screen(mc), "Close color picker"); });
         }
+    }
+    private static AbstractSliderButton slider(Screen screen) {
+        return screen.children().stream().filter(e -> e instanceof AbstractSliderButton)
+                .map(e -> (AbstractSliderButton) e).findFirst().orElseThrow();
     }
     private static AbstractWidget widget(Screen screen, String label) {
         return screen.children().stream().filter(e -> e instanceof AbstractWidget).map(e -> (AbstractWidget) e)
@@ -114,7 +167,7 @@ final class VtpCustomizationGameTest {
         check(VtpAccent.color() == 0xFF0000FF, "Horizontal hue drag did not select blue");
         checkColorSync(screen);
         int beforeArrow = VtpAccent.color();
-        check(hue.keyPressed(new KeyEvent(com.mojang.blaze3d.platform.InputConstants.KEY_RIGHT, 0, 0)), "Hue keyboard control unavailable");
+        check(hue.keyPressed(GuiTestCompat.key(com.mojang.blaze3d.platform.InputConstants.KEY_RIGHT)), "Hue keyboard control unavailable");
         check(VtpAccent.color() != beforeArrow, "Hue arrow key did not make a fine adjustment");
         checkColorSync(screen);
         input(screen, "Hex color").setValue("#FFFFFF");
@@ -138,8 +191,8 @@ final class VtpCustomizationGameTest {
         var list = screen.children().stream().filter(e -> e instanceof VtpList).map(e -> (VtpList) e)
                 .filter(e -> e.getMessage().getString().equals("Enchantments")).findFirst().orElseThrow();
         check(list.size() == 1, "Enchantment search: " + query);
-        check(screen.mouseClicked(new MouseButtonEvent(list.getX() + 12, list.getY() + 10, LEFT), false), "Enchantment click missed");
-        screen.mouseReleased(new MouseButtonEvent(list.getX() + 12, list.getY() + 10, LEFT));
+        check(screen.mouseClicked(new MouseButtonEvent(list.getX() + 40, list.getY() + 10, LEFT), false), "Enchantment click missed");
+        screen.mouseReleased(new MouseButtonEvent(list.getX() + 40, list.getY() + 10, LEFT));
     }
     private static void slide(Screen screen, AbstractSliderButton slider, int amount) {
         double x = slider.getX() + 4 + (slider.getWidth() - 8) * amount / 60.0;
@@ -155,7 +208,8 @@ final class VtpCustomizationGameTest {
         check(slider.getMessage().getString().equals("Cheapest"), "Missing Cheapest stop");
         check(box.getValue().equals("10"), "Cheapest Mending I should cost 10 emeralds");
         click(screen, "Add target");
-        var target = VillagerHudRenderer.getTargets().stream().filter(t -> t.enchantmentKey().identifier().getPath().equals("mending")
+        var target = VillagerHudRenderer.getTargets().stream()
+                .filter(net.manaz.vtp.prediction.EnchantmentTarget.class::isInstance).map(net.manaz.vtp.prediction.EnchantmentTarget.class::cast).filter(t -> t.enchantmentKey().identifier().getPath().equals("mending")
                 && t.maxPrice() == 10 && t.minLevel() == 1).findFirst().orElseThrow();
         var mending = TradeDataLoader.getTradeableEnchantments().stream()
                 .filter(e -> e.is(target.enchantmentKey())).findFirst().orElseThrow();
@@ -184,11 +238,79 @@ final class VtpCustomizationGameTest {
         slide(screen, slider, 0);
     }
 
-    static void run(ClientGameTestContext context) {
+    private static void checkOpen(ClientGameTestContext context, boolean open, String message) {
+        context.waitTicks(2);
+        context.runOnClient(mc -> check((ClientCompat.screen(mc) != null) == open, message));
+    }
+    /** The menu's own key and the inventory key close it from every page, but not while typing. */
+    private static void testKeys(ClientGameTestContext context) {
+        var key = net.manaz.vtp.command.VtpKeybinds.getOpenGuiKey();
+        var keys = context.getInput();
+        context.setScreen(() -> null);
+        keys.pressKey(key); checkOpen(context, true, "The hotkey did not open the menu");
+        keys.pressKey(key); checkOpen(context, false, "The hotkey did not close the menu");
+        checkOpen(context, false, "The closing key press opened something else");
+        keys.pressKey(key); checkOpen(context, true, "The hotkey did not open the menu again");
+        keys.pressKey(options -> options.keyInventory); checkOpen(context, false, "The inventory key did not close the menu");
+        keys.pressKey(key); checkOpen(context, true, "The hotkey did not open the menu after the inventory key");
+        context.runOnClient(mc -> {
+            var screen = ClientCompat.screen(mc);
+            click(screen, "Settings"); click(screen, "HUD settings");
+            check(ClientCompat.screen(mc) instanceof VtpHudSettingsScreen, "HUD settings did not open");
+        });
+        context.waitTicks(1);
+        context.takeScreenshot("hud-settings-arriving");
+        context.runOnClient(mc -> click(ClientCompat.screen(mc), "HUD: ON"));
+        keys.pressKey(key); checkOpen(context, false, "The hotkey did not close the menu from HUD settings");
+        context.runOnClient(mc -> check(!VillagerHudRenderer.isEnabled(), "The hotkey dropped the changes in HUD settings"));
         context.setScreen(VtpSettingsScreen::new);
+        context.runOnClient(mc -> {
+            // The menu reopens on the tab it was left on, which is Settings.
+            click(ClientCompat.screen(mc), "HUD settings");
+            click(ClientCompat.screen(mc), "HUD: OFF"); click(ClientCompat.screen(mc), "After time");
+            input(ClientCompat.screen(mc), "Timeout seconds").setValue("0");
+        });
+        context.waitTicks(12);
+        int seconds = context.computeOnClient(mc -> HudVisibility.seconds());
+        keys.pressKey(com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE);
+        context.waitTicks(1);
+        context.takeScreenshot("hud-settings-returning");
+        context.runOnClient(mc -> {
+            check(ClientCompat.screen(mc) instanceof VtpSettingsScreen, "Escape did not go back to Settings");
+            check(VillagerHudRenderer.isEnabled() && HudVisibility.mode() == HudVisibility.Mode.TIME, "Escape dropped the changes in HUD settings");
+            check(HudVisibility.seconds() == seconds, "Escape saved an invalid number");
+            HudVisibility.configure(HudVisibility.Mode.NEVER, seconds, HudVisibility.range()); VtpPersistence.saveGlobalSettings();
+        });
+        context.waitTicks(12);
+        context.takeScreenshot("hud-settings-returned");
+        context.setScreen(VtpSettingsScreen::new);
+        context.runOnClient(mc -> {
+            var screen = ClientCompat.screen(mc);
+            click(screen, "Targets");
+            var search = input(screen, "Search enchantments");
+            screen.mouseClicked(new MouseButtonEvent(search.getX() + 5, search.getY() + 5, LEFT), false);
+            check(search.isFocused(), "The search field did not take the cursor");
+        });
+        keys.pressKey(key); keys.pressKey(options -> options.keyInventory); checkOpen(context, true, "Typing closed the menu");
+        context.runOnClient(mc -> {
+            var screen = ClientCompat.screen(mc);
+            screen.mouseClicked(new MouseButtonEvent(1, 1, LEFT), false);
+            check(!input(screen, "Search enchantments").isFocused(), "A click beside the search field did not leave it");
+        });
+        keys.pressKey(key); checkOpen(context, false, "The hotkey did not close the menu after typing");
+    }
+    static void run(ClientGameTestContext context) {
+        testKeys(context);
+        context.setScreen(VtpSettingsScreen::new);
+        context.runOnClient(mc -> { click(ClientCompat.screen(mc), "Settings"); testRightClick(mc); });
+        context.setScreen(VtpSettingsScreen::new);
+        context.runOnClient(mc -> click(ClientCompat.screen(mc), "Targets"));
         context.runOnClient(mc -> {
             click(ClientCompat.screen(mc), "Settings");
             var screen = ClientCompat.screen(mc);
+            click(screen, "Blue #5599FF");
+            check(VtpAccent.color() == 0xFF5599FF, "Compact preset failed");
+            click(screen, "Custom color");
             var plane = screen.children().stream().filter(e -> e instanceof AbstractWidget).map(e -> (AbstractWidget) e)
                     .filter(e -> e.getMessage().getString().equals("Saturation and brightness")).findFirst().orElseThrow();
             screen.mouseClicked(new MouseButtonEvent(plane.getX() + 15, plane.getY() + 10, LEFT), false);
@@ -204,6 +326,8 @@ final class VtpCustomizationGameTest {
             testColorControls(screen);
             input(screen, "Hex color").setValue("#3399FF");
             check(VtpAccent.color() == 0xFF3399FF, "Typed accent not applied live");
+            click(screen, "Close color picker");
+            check(input(screen, "Hex color").getValue().equals("#3399FF"), "Compact picker lost the custom color");
             click(screen, "HUD settings");
             click(ClientCompat.screen(mc), "HUD: ON");
             click(ClientCompat.screen(mc), "Cancel");
@@ -241,11 +365,16 @@ final class VtpCustomizationGameTest {
         context.waitTicks(2);
         context.takeScreenshot("cheapest-mending-minimum");
         context.runOnClient(mc -> click(ClientCompat.screen(mc), "Settings"));
-        context.runOnClient(mc -> setReferenceColor(ClientCompat.screen(mc)));
         context.waitTicks(2);
+        context.takeScreenshot("settings-minimum");
+        context.runOnClient(mc -> { click(ClientCompat.screen(mc), "Custom color"); setReferenceColor(ClientCompat.screen(mc)); });
+        context.waitTicks(1);
+        context.takeScreenshot("color-unfolding-minimum");
+        context.waitTicks(12);
         context.takeScreenshot("inline-color-settings-minimum");
-        context.runOnClient(mc -> input(ClientCompat.screen(mc), "Hex color").setValue("#3399FF"));
+        context.runOnClient(mc -> { input(ClientCompat.screen(mc), "Hex color").setValue("#3399FF"); click(ClientCompat.screen(mc), "Close color picker"); });
         context.runOnClient(mc -> click(ClientCompat.screen(mc), "HUD settings"));
+        context.waitTicks(12);
         context.takeScreenshot("combined-hud-settings-minimum");
         context.runOnClient(mc -> { click(ClientCompat.screen(mc), "Cancel"); click(ClientCompat.screen(mc), "Done"); });
         testVisibility(context);

@@ -13,6 +13,10 @@ public final class StateFiles {
             return HexFormat.of().formatHex(digest, 0, 12) + "-" + seed + ".json";
         } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
+    /** Moves a file that cannot be read out of the way, so that the next save does not destroy it. */
+    public static Path setAside(Path file) throws java.io.IOException {
+        return Files.move(file, file.resolveSibling(file.getFileName() + ".invalid-" + System.currentTimeMillis() + ".bak"));
+    }
     public static void writeAtomic(Path file, String content) throws java.io.IOException {
         Files.createDirectories(file.getParent());
         Path temp = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
