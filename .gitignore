@@ -45,3 +45,7 @@ releases/
 # game logs
 
 logs/
+
+# personal Claude Code settings
+
+.claude/settings.local.json
